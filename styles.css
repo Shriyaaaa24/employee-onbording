@@ -215,6 +215,22 @@ main > .auth-error { margin-bottom: .85rem; }
 .notifications-popover { width: min(560px, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; padding: 1.25rem; inset: 0; margin: auto; border: 1px solid var(--line); border-radius: .85rem; color: var(--ink); background: var(--paper); box-shadow: 0 12px 44px #3420122c; }
 .notifications-popover::backdrop { background: #34201265; }
 .focused-row, .task-list li:target, .document-list li:target { border-radius: .4rem; background: var(--orange-light); padding-left: .5rem; padding-right: .5rem; }
+.batch-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem; margin-block: .6rem .85rem; }
+.batch-filters > .field { flex: 1 1 145px; min-width: 0; }
+.batch-filters .button { min-height: 39px; }
+.batch-panel { margin-top: 1rem; }
+.batch-panel table th, .batch-panel table td { min-width: 5rem; }
+.batch-panel table td:first-child { min-width: 6rem; }
+.table-progress { display: flex; align-items: center; gap: .4rem; min-width: 6rem; margin-bottom: .25rem; }
+.table-progress progress { width: 4rem; }
+.page-controls { display: flex; justify-content: space-between; align-items: center; gap: .55rem; margin-top: .8rem; color: var(--muted); font-size: .9rem; }
+.metric-number { font-size: 1.6rem; }
+.batch-alert { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; padding: .7rem .85rem; color: #803513; background: var(--orange-light); border-radius: .62rem; }
+.batch-overview { display: grid; grid-template-columns: auto minmax(0, 22rem); align-items: center; justify-content: start; gap: clamp(1rem, 4vw, 2.7rem); }
+.legend-color { display: inline-block; width: .63rem; height: .63rem; margin-right: .37rem; border-radius: .17rem; background: var(--swatch); }
+.check-field { display: flex; align-items: center; gap: .5rem; }
+input[type='checkbox'] { width: 1.05rem; height: 1.05rem; flex: 0 0 auto; accent-color: var(--orange); }
+.bulk-actions { margin: .65rem 0; }
 
 @media (max-width: 1050px) {
   .columns { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
@@ -236,6 +252,7 @@ main > .auth-error { margin-bottom: .85rem; }
   main { padding-top: 1.3rem; }
   .columns, .login-choices, .progress-checklists { grid-template-columns: minmax(0, 1fr); }
   .candidate-card { flex-wrap: wrap; }
+  .batch-overview { grid-template-columns: minmax(0, 1fr); justify-items: center; }
   .candidate-actions { margin-left: auto; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric:last-child { grid-column: 1 / -1; }

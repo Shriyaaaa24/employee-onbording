@@ -21,6 +21,15 @@ The employer demo account can preview team roles such as IT or Project manager. 
 - **Notifications** links to pending access requests, resubmitted documents, and overdue tasks. The dashboard counts candidates with active onboarding. A candidate’s own ring measures completed employee tasks. The record also has **First day** and **Activity** tabs.
 - In **Document review**, HR can request a correction with a note. The employee opens **Needs resubmission** on their dashboard, offer page, or details page and uploads a replacement. HR can then review it from Notifications.
 
+## Run a joining batch of 100
+
+1. Sign in as HR and open **Joining batches → Import Excel**. Choose an `.xlsx` file or UTF-8 CSV. The first visible Excel sheet needs **Full name**, **Email**, **Start date**, **Team**, and **Location** headers. Use an Excel date or `YYYY-MM-DD`. The upload screen includes a blank CSV template and a file with 100 fictional joiners to try.
+2. Review the valid rows and download the error report for duplicates or missing details. Confirm to create the valid joiner records. Re-uploads skip email addresses that were already imported. Importing records issued offers without sending email.
+3. In **Permissions**, optionally filter by batch, then select matching pending requests or review them all. Confirm the bulk decision. Onboard rechecks each selected request and leaves mismatches and missing offers in their individual review queues.
+4. Open the **Candidate directory** to filter by batch, team, location, start window, readiness, onboarding status, or replacement. Use **Team task queue** for work across joiners, with filters for role, due date, and task. HR can add location-specific tasks from the batch overview.
+
+The import accepts up to 2,000 rows per file and files up to 1.5 MB. Batch and task data use the same local SQLite demo database as individual onboarding.
+
 ## Edit in VS Code
 
 Open this repository folder in VS Code. With the Python extension and a Python 3.12+ interpreter installed, use **Run Onboard (Python)** in Run and Debug. You can also use `py app.py` in the VS Code terminal.
@@ -28,6 +37,7 @@ Open this repository folder in VS Code. With the Python extension and a Python 3
 - `app.py` handles access, page routes, and form submissions.
 - `onboard_model.py` contains sample data, persistence, and progress calculations.
 - `onboard_views.py` renders pages and `styles.css` controls their appearance.
+- `onboard_batch.py` validates intake files and filters records, and `batch_views.py` renders the employer’s batch pages.
 
 Restart the Python server after editing Python files. When sharing changes, use VS Code Source Control to pull the latest `main`, commit your edits, and push.
 

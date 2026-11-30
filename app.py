@@ -6,6 +6,7 @@ import hmac
 import json
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from email import policy
 from email.parser import BytesParser
 from http.cookies import CookieError, SimpleCookie
@@ -14,19 +15,23 @@ from socketserver import ThreadingMixIn
 from urllib.parse import parse_qsl, urlsplit
 from wsgiref.simple_server import WSGIServer, make_server
 
+from batch_views import BatchViews
+from onboard_batch import HEADERS, MAX_WORKBOOK, IntakeError, csv_bytes, offer_group, read_intake
 from onboard_model import (
     DEMO_ACCOUNTS, FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, activity, clean_email, clean_name, corrections,
     database, due, initialize, key, new_hire, offer_for, password_hash, password_matches, same_name, set_task,
 )
-from onboard_views import Views, e, heading, panel, url
+from onboard_views import heading, panel, url
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = {'/', '/signup', '/pending', '/fix-access', '/employee-login', '/employer-login', '/employer-application'}
 EMPLOYEE = {'/home', '/offer', '/download-offer', '/details', '/ready', '/company', '/project', '/feedback', '/request', '/resubmit'}
-EMPLOYER = {'/employer', '/candidate', '/tasks', '/role'}
+EMPLOYER = {'/employer', '/candidate', '/candidates', '/batches', '/queue', '/tasks', '/role'}
+HR_BATCH = {'/batch-import', '/batch-review', '/batch-commit', '/batch-errors', '/batch-template', '/batch-sample',
+            '/batch-task', '/bulk-prepare', '/bulk-review', '/bulk-approve'}
 HR = {'/permissions', '/review-access', '/verify-offer', '/access-correction', '/approve-access', '/decline-access',
       '/documents', '/document-correction', '/document-reviewed', '/verification', '/onboarding-status',
-      '/templates', '/template-step', '/publish-template', '/content', '/content-edit'}
+      '/templates', '/template-step', '/publish-template', '/content', '/content-edit'} | HR_BATCH
 ADMIN = {'/admin', '/settings', '/employer-approve', '/employer-changes', '/site-status', '/messaging-status', '/support-resolved'}
 TEAM = set(ROLES) - {'admin', 'joiner'}
 SHARED = {'/messages': TEAM | {'joiner'}, '/request-resolved': TEAM, '/task-status': TEAM | {'joiner'},
@@ -58,7 +63,10 @@ def form_data(environ):
         length = int(environ.get('CONTENT_LENGTH') or '0')
     except ValueError as exc:
         raise AppError('The form could not be read.') from exc
-    if length < 0 or length > MAX_UPLOAD + 160_000:
+    if environ.get('PATH_INFO') == '/batch-import':
+        if length < 0 or length > MAX_WORKBOOK + 20_000:
+            raise AppError('Choose an Excel or CSV file under 1.5 MB.', '413 Payload Too Large')
+    elif length < 0 or length > MAX_UPLOAD + 160_000:
         raise AppError('Choose a sample file smaller than 750 KB.', '413 Payload Too Large')
     raw = environ['wsgi.input'].read(length)
     content_type = environ.get('CONTENT_TYPE', '')
@@ -222,8 +230,7 @@ def decide_access(state, path, fields, role):
     if path == '/approve-access':
         if not person or not same_name(person['name'], request['name']):
             raise AppError('The employee name and email must match an issued offer before approval.')
-        request.update(status='Approved', hire_id=person['id'])
-        activity(request, 'Access approved', actor)
+        approve_request(request, person, actor)
         return url('/permissions', status='Approved'), 'Employee access approved.'
     if path == '/decline-access':
         request['status'] = 'Declined'
@@ -249,6 +256,154 @@ def decide_access(state, path, fields, role):
     person.update(name=name, start=start, offer='Issued')
     activity(request, 'Offer details verified', actor)
     return url('/review-access', id=request['id']), 'Offer details saved. Review the match before approving access.'
+
+
+def approve_request(request, person, actor):
+    request.update(status='Approved', hire_id=person['id'])
+    activity(request, 'Access approved', actor)
+
+
+def session_review(state, session, kind):
+    review = state.get(kind, {}).get(session.get(kind))
+    if not review:
+        raise AppError('Start a new review to continue.', '404 Not Found')
+    return review
+
+
+def save_review(state, session, kind, review):
+    collection = state.setdefault(kind, {})
+    old = session.get(kind)
+    if old:
+        collection.pop(old, None)
+    # Retain recent drafts while bounding abandoned browser sessions.
+    while len(collection) >= 12:
+        collection.pop(next(iter(collection)))
+    review_id = key()
+    collection[review_id] = review
+    session[kind] = review_id
+
+
+def add_batch_task(person, task):
+    def signature(item):
+        return item['title'].casefold(), item['owner'], item['track'], item['offset']
+
+    if any(signature(existing) == signature(task) for existing in person['tasks']):
+        return False
+    person['tasks'].append(dict(task, done=False))
+    return True
+
+
+def batch_flow(state, session, path, fields):
+    if path == '/batch-import':
+        name = clean_name(value(fields, 'batch_name', 100, True))
+        if value(fields, 'issued') != 'yes':
+            raise AppError('Confirm that the roster contains issued offers.')
+        upload = fields.get('file')
+        if not isinstance(upload, Upload):
+            raise AppError('Choose an Excel or CSV file.')
+        filename = upload.name.replace('\\', '/').split('/')[-1]
+        try:
+            rows = read_intake(filename, upload.data, {item['email'] for item in state['hires'].values()})
+        except IntakeError as error:
+            raise AppError(str(error)) from error
+        save_review(state, session, 'intake_reviews', dict(batch_name=name, filename=filename[:150], rows=rows))
+        return '/batch-review', ''
+    if path == '/batch-commit':
+        review = session_review(state, session, 'intake_reviews')
+        if review.get('committed'):
+            return '/batch-review', 'This review was already imported.'
+        existing = {item['email'] for item in state['hires'].values()}
+        batches = state.setdefault('batches', {})
+        batch = next((item for item in batches.values() if item['name'].casefold() == review['batch_name'].casefold()), None)
+        if not batch:
+            batch = dict(id=key(), name=review['batch_name'], assignments=[])
+        imported = 0
+        for row in review['rows']:
+            if row['issues']:
+                continue
+            if row['email'] in existing:
+                row['issues'].append('A joiner with this email was added after the review')
+                continue
+            person = new_hire(row['name'], row['email'], row['start'], state['published_template'])
+            person.update(team=row['team'], location=row['location'], batch=batch['id'], offer='Issued')
+            for task in batch.get('assignments', []):
+                if not task['location'] or task['location'].casefold() == person['location'].casefold():
+                    add_batch_task(person, task)
+            state['hires'][person['id']] = person
+            existing.add(row['email'])
+            imported += 1
+            activity(person, 'Joiner record imported', ROLES['hr'], batch['name'])
+        if imported:
+            batches[batch['id']] = batch
+        review.update(committed=True, imported=imported, batch=batch['id'] if imported else '')
+        return '/batch-review', f'Imported {imported} joiner records.'
+    if path == '/bulk-prepare':
+        batch = value(fields, 'batch', 80)
+        emails = {item['email'] for item in state['hires'].values() if item.get('batch') == batch} if batch else None
+        selected = {name[5:] for name, choice in fields.items() if name.startswith('pick_') and choice == 'yes'}
+        mode_all = value(fields, 'mode') == 'all'
+        ids = [item['id'] for item in state['access'].values() if item['status'] == 'Pending'
+               and (mode_all or item['id'] in selected) and (emails is None or item['email'] in emails)
+               and offer_group(state, item) == 'Offer matches']
+        if not ids:
+            raise AppError('Select at least one pending request with a matching offer.')
+        save_review(state, session, 'bulk_reviews', dict(ids=ids, batch=batch))
+        return '/bulk-review', ''
+    if path == '/bulk-approve':
+        review = session_review(state, session, 'bulk_reviews')
+        approved = 0
+        for request_id in review['ids']:
+            request = state['access'].get(request_id)
+            if not request or request['status'] != 'Pending' or offer_group(state, request) != 'Offer matches':
+                continue
+            person = offer_for(state, request)
+            if review['batch'] and person.get('batch') != review['batch']:
+                continue
+            approve_request(request, person, ROLES['hr'])
+            approved += 1
+        skipped = len(review['ids']) - approved
+        state['bulk_reviews'].pop(session.pop('bulk_reviews'), None)
+        message = f'Approved {approved} {"request" if approved == 1 else "requests"}.'
+        if skipped:
+            message += f' Skipped {skipped} that changed after review.'
+        return url('/permissions', status='Approved', batch=review['batch']), message
+    batch_id = value(fields, 'batch', 80, True)
+    batch = state.get('batches', {}).get(batch_id)
+    title = value(fields, 'title', 100, True)
+    owner = value(fields, 'owner')
+    track = value(fields, 'track')
+    location = value(fields, 'location', 80)
+    try:
+        offset = int(value(fields, 'offset', 4, True))
+    except ValueError as error:
+        raise AppError('Enter a valid day offset.') from error
+    if not batch or owner not in ROLES.keys() - {'admin'} or track not in {'Before joining', 'Company', 'Project'} or not -365 <= offset <= 365:
+        raise AppError('Choose a valid batch, role, track, and due date offset.')
+    task = dict(id=key(), title=title, owner=owner, track=track, offset=offset, location=location)
+    assignments = batch.setdefault('assignments', [])
+    if any(all(str(item.get(name, '')).casefold() == str(task[name]).casefold() for name in ('title', 'owner', 'track', 'offset', 'location')) for item in assignments):
+        raise AppError('This task is already assigned to the selected batch.')
+    people = [person for person in state['hires'].values() if person.get('batch') == batch_id and (not location or person.get('location', '').casefold() == location.casefold())]
+    if not people:
+        raise AppError('No candidates in this batch match that location.')
+    assignments.append(task)
+    assigned = sum(add_batch_task(person, task) for person in people)
+    return url('/batches', batch=batch_id), f'Added the task for {assigned} joiners.'
+
+
+def batch_download(state, session, path):
+    if path == '/batch-template':
+        return 'onboard-intake-template.csv', csv_bytes([HEADERS])
+    if path == '/batch-sample':
+        today = date.today()
+        teams = ('Engineering', 'Operations', 'Design', 'Finance')
+        locations = ('Hyderabad', 'Bengaluru', 'Remote')
+        rows = [(f'Sample Joiner {index:03}', f'joiner{index:03}@example.com', (today + timedelta(days=3 + index % 14)).isoformat(),
+                 teams[index % len(teams)], locations[index % len(locations)]) for index in range(1, 101)]
+        return 'onboard-100-sample-joiners.csv', csv_bytes([HEADERS, *rows])
+    review = session_review(state, session, 'intake_reviews')
+    rows = [(item['row'], item['name'], item['email'], ' · '.join(item['issues'])) for item in review['rows'] if item['issues']]
+    return 'onboard-import-errors.csv', csv_bytes([('Row', 'Name', 'Email', 'Issue'), *rows])
 
 
 def add_upload(person, content, kind):
@@ -452,7 +607,7 @@ PERSON_POST = {'/offer', '/details', '/resubmit', '/document-correction', '/docu
                '/joining', '/task-status', '/feedback', '/messages', '/request', '/request-resolved', '/verification'}
 POST_ROUTES = PUBLIC - {'/', '/pending'} | PERSON_POST | {'/approve-access', '/decline-access', '/verify-offer', '/access-correction',
     '/role', '/logout', '/invite', '/help', '/template-step', '/publish-template', '/content-edit', '/employer-approve', '/employer-changes',
-    '/site-status', '/messaging-status', '/support-resolved'}
+    '/site-status', '/messaging-status', '/support-resolved', '/batch-import', '/batch-commit', '/bulk-prepare', '/bulk-approve', '/batch-task'}
 
 
 def mutate(state, session, path, fields):
@@ -463,6 +618,8 @@ def mutate(state, session, path, fields):
         return login_or_signup(state, session, path, fields)
     if path in {'/approve-access', '/decline-access', '/verify-offer', '/access-correction'}:
         return decide_access(state, path, fields, role)
+    if path in HR_BATCH:
+        return batch_flow(state, session, path, fields)
     if path in PERSON_POST:
         return person_flow(state, session, path, fields)
     if path in {'/template-step', '/publish-template', '/content-edit'}:
@@ -504,6 +661,9 @@ def get_page(view):
         return view.access(path)
     simple = {
         '/employer': ('Employer dashboard', view.dashboard), '/permissions': ('Permissions', view.permissions),
+        '/candidates': ('Candidate directory', view.directory), '/batches': ('Joining batches', view.batches),
+        '/queue': ('Team task queue', view.team_queue), '/batch-import': ('Import Excel', view.intake),
+        '/batch-task': ('Assign batch task', view.batch_task),
         '/candidate': ('Joiner record', view.candidate), '/documents': ('Document review', view.documents),
         '/home': ('My onboarding', view.employee_home), '/offer': ('Offer letter', view.offer_page), '/details': ('My details', view.details),
         '/feedback': ('Feedback', view.feedback), '/messages': ('Messages & requests', view.messages),
@@ -512,6 +672,10 @@ def get_page(view):
     if path in simple:
         title, render = simple[path]
         return title, render()
+    if path == '/batch-review':
+        return view.review_import(session_review(view.state, view.session, 'intake_reviews'))
+    if path == '/bulk-review':
+        return 'Bulk access approval', view.bulk_review(session_review(view.state, view.session, 'bulk_reviews'))
     if path in {'/ready', '/company', '/project'}:
         return view.track({'/ready': 'Before joining', '/company': 'Company', '/project': 'Project'}[path])
     if path in {'/invite', '/joining', '/request', '/help'}:
@@ -593,21 +757,24 @@ class Onboard:
                     location, message = mutate(state, session, path, fields)
                     if message:
                         session['flash'] = message
-                elif path in {'/download', '/download-offer'}:
-                    person = find_person(state, session, query.get('id'))
-                    if path == '/download':
-                        file = find_document(person, query.get('file'))
-                        name, data = file['name'], base64.b64decode(file['data'])
+                elif path in {'/download', '/download-offer', '/batch-template', '/batch-sample', '/batch-errors'}:
+                    if path.startswith('/batch-'):
+                        name, data = batch_download(state, session, path)
                     else:
-                        if person['offer'] == 'Not issued':
-                            raise AppError('The offer has not been issued.', '404 Not Found')
-                        name = 'sample-employment-offer.txt'
-                        data = f'Sample employment offer\n\nEmployer: {person["employer"]}\nName: {person["name"]}\nStart date: {person["start"]}\n'.encode()
+                        person = find_person(state, session, query.get('id'))
+                        if path == '/download':
+                            file = find_document(person, query.get('file'))
+                            name, data = file['name'], base64.b64decode(file['data'])
+                        else:
+                            if person['offer'] == 'Not issued':
+                                raise AppError('The offer has not been issued.', '404 Not Found')
+                            name = 'sample-employment-offer.txt'
+                            data = f'Sample employment offer\n\nEmployer: {person["employer"]}\nName: {person["name"]}\nStart date: {person["start"]}\n'.encode()
                     from urllib.parse import quote
                     headers.extend([('Content-Type', 'application/octet-stream'), ('Content-Disposition', f"attachment; filename*=UTF-8''{quote(name, safe='')}")])
                     content = data
                 else:
-                    view = Views(state, session, path, query)
+                    view = BatchViews(state, session, path, query)
                     title, body = get_page(view)
                     content = view.page(title, body, path in PUBLIC, session.pop('flash', '')).encode()
             if method == 'POST':
@@ -619,11 +786,12 @@ class Onboard:
         except (AppError, ValueError) as error:
             status = error.status if isinstance(error, AppError) else '400 Bad Request'
             message = str(error) if isinstance(error, AppError) else 'The form could not be read.'
-            query = {**query, **{name: fields[name] for name in ('id', 'section', 'track') if isinstance(fields.get(name), str)}}
+            query = {**query, **{name: fields[name] for name in ('id', 'section', 'track', 'batch') if isinstance(fields.get(name), str)}}
             if isinstance(fields.get('file_id'), str):
                 query['file'] = fields['file_id']
             with database(self.path) as state:
-                view = Views(state, session, path, query)
+                error_page = {'/bulk-prepare': '/permissions', '/bulk-approve': '/permissions', '/batch-commit': '/batch-review'}.get(path, path)
+                view = BatchViews(state, session, error_page, query)
                 try:
                     title, body = get_page(view) if role_allowed(path, view.role) else ('Onboard', heading('Page unavailable'))
                 except (AppError, AppRedirect):

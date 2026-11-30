@@ -1,18 +1,19 @@
 """Server-rendered HTML for the Onboard demo."""
 
-from datetime import date, datetime
+from datetime import datetime
 from html import escape
 from urllib.parse import urlencode
 
 from onboard_model import (
-    FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, access_for, corrections, date_label, due, offer_for, progress, same_name,
+    FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, access_for, corrections, date_label, offer_for, progress, same_name,
 )
 
 EMPLOYEE_NAV = [('/home', 'My onboarding', '⌂'), ('/offer', 'Offer letter', '▱'), ('/details', 'My details', '▤'),
                 ('/ready', 'Getting ready', '▦'), ('/company', 'Company onboarding', '▥'), ('/project', 'Project onboarding', '◇'),
                 ('/messages', 'Messages & requests', '☏'), ('/feedback', 'Feedback', '☆')]
-EMPLOYER_NAV = [('/employer', 'Employer dashboard', '⌂'), ('/permissions', 'Permissions', '◈'), ('/candidate', 'Joiner record', '♧'),
-                ('/tasks', 'Assigned tasks', '✓'), ('/documents', 'Document review', '▤'), ('/messages', 'Messages & requests', '☏'),
+EMPLOYER_NAV = [('/employer', 'Employer dashboard', '⌂'), ('/batches', 'Joining batches', '▦'), ('/candidates', 'Candidate directory', '♧'),
+                ('/permissions', 'Permissions', '◈'), ('/queue', 'Team task queue', '✓'), ('/candidate', 'Joiner record', '♧'),
+                ('/documents', 'Document review', '▤'), ('/messages', 'Messages & requests', '☏'),
                 ('/templates', 'Journey templates', '▦'), ('/content', 'Forms & content', '▧')]
 ADMIN_NAV = [('/admin', 'Employer approvals', '▥'), ('/settings', 'Settings & support', '⚙')]
 
@@ -44,7 +45,7 @@ def hidden(name, value):
 
 def select(label, name, choices, value=''):
     options = ''.join(f'<option value="{e(key)}" {"selected" if key == value else ""}>{e(text)}</option>' for key, text in choices)
-    return f'<label class="field">{e(label)}<select name="{name}">{options}</select></label>'
+    return f'<label class="field">{e(label)}<select name="{name}" aria-label="{e(label)}">{options}</select></label>'
 
 
 def area(label, name, value='', required=False):
@@ -117,6 +118,7 @@ class Views:
             if self.role not in {'hr', 'joiner', 'admin'}:
                 nav = [item for item in nav if item[0] not in {'/permissions', '/documents', '/templates', '/content'}]
             selected = {'/review-access': '/permissions', '/verify-offer': '/permissions', '/access-correction': '/permissions',
+                        '/bulk-review': '/permissions', '/batch-import': '/batches', '/batch-review': '/batches', '/batch-task': '/batches',
                         '/resubmit': '/details', '/document-correction': '/documents'}.get(self.path, self.path)
             person = self.person()
             identity = person['name'] if self.role == 'joiner' else ROLES[self.role]
@@ -192,22 +194,6 @@ class Views:
         fields = field('Company name', 'name', attrs='required maxlength="100"') + field('Work domain', 'domain', attrs='required maxlength="100"') + field('Hiring contact email', 'email', kind='email', attrs='required')
         return title, heading(title, 'Send your company details to the platform administrator.') + self.form(path, fields, 'Request approval') + back
 
-    def permissions(self):
-        statuses = ['Pending', 'Changes requested', 'Approved', 'Declined']
-        active = self.query.get('status', 'Pending')
-        if active not in statuses:
-            active = 'Pending'
-        rows = []
-        for request in self.state['access'].values():
-            if request['status'] != active:
-                continue
-            label, action = self.permission_action(request)
-            rows.append(f'<tr><td><strong>{e(request["name"])}</strong></td><td>{e(request["email"])}</td><td>{chip(label)}</td>'
-                        f'<td><div class="row-actions">{action}{link("Review", url("/review-access", id=request["id"]))}</div></td></tr>')
-        content = ('<div class="table-wrap"><table><thead><tr><th scope="col">Submitted name</th><th scope="col">Email</th><th scope="col">Status</th>'
-                   f'<th scope="col">Actions</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>') if rows else empty(f'No {active.lower()} requests.')
-        return heading('Employee access requests', 'Verify offer details and manage access to the employee workspace.') + panel('Permissions', tabs([(status, url('/permissions', status=status)) for status in statuses], active) + content)
-
     def permission_action(self, request):
         if request['status'] != 'Pending':
             return request['status'], ''
@@ -246,63 +232,9 @@ class Views:
             detail = f'Tell {request["name"]} which signup details to correct.'
         return title, heading(title, detail, link('Back to request', url('/review-access', id=request['id']))) + panel('Request details', self.form(path, hidden('id', request['id']) + fields, label))
 
-    def dashboard(self):
-        people = [(person, progress(self.state, person)) for person in self.state['hires'].values()]
-        requests = list(self.state['access'].values())
-        pending = [request for request in requests if request['status'] == 'Pending']
-        linked = {request['id'] for person, _ in people if (request := access_for(self.state, person))}
-        unlinked = [request for request in requests if request['id'] not in linked and request['status'] in {'Pending', 'Changes requested'}]
-        counts = {label: sum(info['status'] == label for _, info in people) for label in ('Ongoing', 'Completed', 'Not started')}
-        summary = [('Awaiting approval', len(pending)), ('Completed', counts['Completed']), ('Not started', counts['Not started'])]
-        access_corrections = sum(request['status'] == 'Changes requested' for request in requests)
-        if access_corrections:
-            summary.append(('Access corrections', access_corrections))
-        stats = '<dl class="dashboard-stats">' + ''.join(f'<div><dt>{e(label)}</dt><dd>{count}</dd></div>' for label, count in summary) + '</dl>'
-        overview = '<div class="onboarding-overview">' + ring(counts['Ongoing'], len(people) + len(unlinked), 'ongoing', True) + stats + '</div>'
-        cards = []
-        for person, info in people:
-            action = link('View progress', url('/candidate', id=person['id']))
-            if info['replacements']:
-                action += chip(f'{len(info["replacements"])} to resubmit')
-            cards.append(self.candidate_card(person['name'], ring(info['completed'], info['total']),
-                                             f'{info["status"]} · Starts {date_label(person["start"])}', info['waiting'], action))
-        for request in unlinked:
-            note = 'Waiting on HR · Verify offer' if request['status'] == 'Pending' else 'Waiting on candidate · Correct access request'
-            action = link('Review request', url('/review-access', id=request['id'])) if self.hr else ''
-            cards.append(self.candidate_card(request['name'], ring(0, 0), request['email'], note, action))
-        notices, count = self.notification_list(people, pending)
-        actions = f'<div class="actions"><button class="button secondary" popovertarget="notifications">Notifications ({count})</button>'
-        actions += (link('Invite joiner', '/invite', 'primary') if self.role in {'hr', 'recruiter'} else '') + '</div>'
-        candidates = panel('Candidates', f'<div class="candidate-list">{"".join(cards)}</div>')
-        return (heading('Employer dashboard', 'See who needs approval, how onboarding is progressing, and who needs to act next.', actions)
-                + f'<div class="columns dashboard-columns">{panel("Onboarding overview", overview)}{candidates}</div>' + notices)
-
     def candidate_card(self, name, chart, description, waiting, action):
         return (f'<article class="candidate-card">{chart}<div class="candidate-summary"><h3>{e(name)}</h3>'
                 f'<small>{e(description)}</small><p>{e(waiting)}</p></div><div class="candidate-actions">{action}</div></article>')
-
-    def notification_list(self, people, pending):
-        def row(name, detail, action):
-            return f'<div><strong>{e(name)}</strong><small>{e(detail)}</small></div>{action}'
-
-        approval = [row(request['name'], request['email'], link('Review request', url('/review-access', id=request['id'])))
-                    for request in pending] if self.hr else []
-        replacements, overdue = [], []
-        for person, info in people:
-            if self.hr:
-                replacements.extend(row(person['name'], file['name'], link('Review document', url('/documents', id=person['id'], file=file['id'])))
-                                    for file in person['documents'] if file['status'] == 'Resubmitted')
-            if info['status'] in {'Ongoing', 'Completed'}:
-                overdue.extend(row(person['name'], f'{task["title"]} · Due {date_label(person["start"], task["offset"])}',
-                                   link('Open task', url('/candidate', id=person['id'], tab='Tasks', task=task['id']) + f'#task-{task["id"]}'))
-                               for task in person['tasks'] if not task['done'] and (self.hr or task['owner'] == self.role)
-                               and due(person['start'], task['offset']) < date.today())
-        sections = ''.join(f'<section class="notification-section"><h3>{label}</h3>{lines(items)}</section>'
-                           for label, items in [('Waiting for approval', approval), ('Resubmitted', replacements), ('Overdue', overdue)] if items)
-        content = ('<section class="notifications-popover" id="notifications" popover role="dialog" aria-labelledby="notification-title">'
-                   '<div class="dialog-heading"><h2 id="notification-title">Notifications</h2><button class="button secondary" autofocus '
-                   f'popovertarget="notifications" popovertargetaction="hide">Close</button></div>{sections or empty("You’re up to date.")}</section>')
-        return content, len(approval) + len(replacements) + len(overdue)
 
     def task_list(self, person, tasks, return_to):
         if not tasks:
@@ -383,7 +315,8 @@ class Views:
         if self.hr:
             actions += self.action('/onboarding-status', 'Approve onboarding' if person['status'] == 'Pending' else 'Return to pending', id=person_id)
         summary = facts([('Onboarding approval', person['status']), ('Offer', person['offer']), ('Company buddy', person['company_buddy'] or 'Unassigned'),
-                         ('Project buddy', person['project_buddy'] or 'Unassigned'), ('Site', person['venue'] or 'To be confirmed')])
+                         ('Project buddy', person['project_buddy'] or 'Unassigned'), ('Site', person['venue'] or 'To be confirmed'),
+                         ('Team', person.get('team') or 'Unassigned'), ('Location', person.get('location') or 'Unassigned')])
         identity = panel(person['name'], f'<div class="record-meta">{chip(info["status"])}<span>Starts {e(date_label(person["start"]))}</span></div><div class="actions">{actions}</div>')
         details = panel('Candidate progress', tabs([(label, url('/candidate', id=person_id, tab=label)) for label in labels], active) + render[active]())
         return heading('Joiner record', 'Track first-day readiness, tasks, corrections, and activity.', self.candidate_select('/candidate', person, tab=active)) + f'<div class="columns"><div class="stack">{identity}{details}</div>{panel("Joining summary", summary)}</div>'
