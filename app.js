@@ -3,15 +3,27 @@ const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
 const storageKey = 'onboard-demo-v1';
-let state;
-try {
-  state = JSON.parse(localStorage.getItem(storageKey)) || initial();
-} catch {
-  state = initial();
+const sessionKey = 'onboard-session-v1';
+function readSession() {
+  try { return JSON.parse(sessionStorage.getItem(sessionKey)); }
+  catch { return null; }
 }
+function readState() {
+  let data;
+  try { data = JSON.parse(localStorage.getItem(storageKey)) || initial(); }
+  catch { data = initial(); }
+  data.accessRequests ??= [];
+  return data;
+}
+let session = readSession();
+let state = readState();
+let pendingRequestId = sessionStorage.getItem('onboard-pending-v1');
+let reviewedRequestId = sessionStorage.getItem('onboard-review-v1');
+let permissionsView = 'Pending';
+let accessError = '';
 let recordTab = 'Tasks';
 let surveyTrack = 'Company';
-let formSection = 'Personal';
+let formSection = 'Personal details';
 let noticeTimer;
 
 const icons = {
@@ -20,17 +32,18 @@ const icons = {
   arrow: '↗', clock: '◷', offers: '▱', case: '▣', lock: '◈'
 };
 const joinerNav = [
-  ['home', 'My onboarding', 'home'], ['offer', 'Offer letter', 'offers'], ['forms', 'Forms & documents', 'file'],
+  ['home', 'My onboarding', 'home'], ['offer', 'Offer letter', 'offers'], ['forms', 'My details', 'file'],
   ['ready', 'Getting ready', 'calendar'], ['company', 'Company onboarding', 'company'],
   ['project', 'Project onboarding', 'project'], ['messages', 'Messages & requests', 'chat'], ['feedback', 'Feedback', 'feedback']
 ];
 const employerNav = [
-  ['employer', 'Employer dashboard', 'home'], ['record', 'Joiner record', 'people'], ['tasks', 'Assigned tasks', 'check'],
+  ['employer', 'Employer dashboard', 'home'], ['permissions', 'Permissions', 'lock'], ['record', 'Joiner record', 'people'], ['tasks', 'Assigned tasks', 'check'],
   ['review', 'Document review', 'file'], ['messages', 'Messages & requests', 'chat'], ['templates', 'Journey templates', 'calendar'],
   ['content', 'Forms & content', 'library']
 ];
 const adminNav = [['approvals', 'Employer approvals', 'company'], ['settings', 'Settings & support', 'settings']];
-const accessPages = ['signin', 'signup', 'find', 'application'];
+const accessPages = ['signin', 'employee-login', 'employer-login', 'signup', 'pending', 'application'];
+const employerRoles = Object.entries(roles).filter(([role]) => !['joiner', 'admin'].includes(role));
 
 function esc(value = '') {
   return String(value).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
@@ -50,16 +63,36 @@ function textarea(label, name, value = '', options = '') { return `<label class=
 function submit(label) { return `<button class="button primary" type="submit">${esc(label)}</button>`; }
 function form(name, body, label) { return `<form data-form="${name}" class="form">${body}${label ? `<div class="actions">${submit(label)}</div>` : ''}</form>`; }
 function tabs(values, current, action) { return `<div class="tabs" role="group" aria-label="Choose a view">${values.map(value => `<button type="button" data-action="${action}" data-id="${esc(value)}" aria-pressed="${current === value}">${esc(value)}</button>`).join('')}</div>`; }
-function hire() { return state.hires.find(person => person.id === state.activeHire) || state.hires[0]; }
+function hire() {
+  const id = session?.kind === 'employee' ? session.hireId : state.activeHire;
+  return state.hires.find(person => person.id === id) || (session?.kind === 'employee' ? undefined : state.hires[0]);
+}
 function isEmployer() { return state.role !== 'joiner' && state.role !== 'admin'; }
 function isHR() { return state.role === 'hr'; }
 function navItems() {
   if (state.role === 'joiner') return joinerNav;
   if (state.role === 'admin') return adminNav;
-  return employerNav.filter(([key]) => isHR() || !['templates', 'content', 'review'].includes(key));
+  return employerNav.filter(([key]) => isHR() || !['permissions', 'templates', 'content', 'review'].includes(key));
 }
 
-function save() { localStorage.setItem(storageKey, JSON.stringify(state)); }
+function save() {
+  const { role, activeHire, ...data } = state;
+  localStorage.setItem(storageKey, JSON.stringify(data));
+  if (session?.kind === 'employer') Object.assign(session, { role, activeHire });
+  if (session) sessionStorage.setItem(sessionKey, JSON.stringify(session));
+}
+
+function syncSession() {
+  if (session?.kind === 'employee') {
+    const request = state.accessRequests.find(item => item.id === session.requestId);
+    if (!request || request.status !== 'Approved' || request.hireId !== session.hireId || !hire()) session = null;
+  } else if (session?.kind !== 'employer' || !Object.hasOwn(roles, session.role) || session.role === 'joiner') {
+    session = null;
+  }
+  if (!session) sessionStorage.removeItem(sessionKey);
+  state.role = session?.kind === 'employer' ? session.role : 'joiner';
+  state.activeHire = session?.kind === 'employer' ? session.activeHire : session?.hireId;
+}
 function flash(message) {
   notice.textContent = message;
   notice.hidden = false;
@@ -67,12 +100,20 @@ function flash(message) {
   noticeTimer = setTimeout(() => { notice.hidden = true; }, 3600);
 }
 function go(page) {
-  if (location.hash === `#${page}`) render();
-  else location.hash = page;
+  accessError = '';
+  if (location.hash !== `#${page}`) history.pushState(null, '', `#${page}`);
+  render();
+  document.querySelector('main')?.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
 }
 function pageKey() {
   const key = location.hash.slice(1);
-  return [...navItems().map(item => item[0]), ...accessPages, 'help'].includes(key) ? key : navItems()[0][0];
+  if (!session) {
+    if (key === 'pending' && !state.accessRequests.some(request => request.id === pendingRequestId)) return 'signup';
+    return accessPages.includes(key) ? key : 'signin';
+  }
+  if (key === 'permission-request' && isHR()) return key;
+  return [...navItems().map(item => item[0]), 'help'].includes(key) ? key : navItems()[0][0];
 }
 
 function logo() { return `<span class="brand-mark" aria-hidden="true">↗</span><span>Onboard</span>`; }
@@ -82,9 +123,9 @@ function shell(page, body) {
   return `<div class="layout">
     <aside class="sidebar" id="sidebar"><a class="brand" href="#${navItems()[0][0]}">${logo()}</a>
       <div class="workspace">${icon(state.role === 'admin' ? 'settings' : 'company')}<div><strong>${state.role === 'admin' ? 'Platform workspace' : esc(hire().employer)}</strong><small>${state.role === 'joiner' ? 'Employee workspace' : esc(roles[state.role])}</small></div></div>
-      <nav aria-label="Main navigation">${links}</nav><div class="sidebar-footer"><a class="nav-link" href="#help">${icon('help')}Help & support</a><a class="nav-link" href="#signin">${icon('arrow')}Account access</a></div>
+      <nav aria-label="Main navigation">${links}</nav><div class="sidebar-footer"><a class="nav-link" href="#help">${icon('help')}Help & support</a>${button('Sign out', 'sign-out', 'secondary')}</div>
     </aside>
-    <div class="workspace-content"><header class="topbar"><div class="topbar-start">${button('Menu', 'menu', 'secondary')}<span>${esc(navItems().find(([key]) => key === page)?.[1] || 'Help & support')}</span></div><div class="account"><span class="demo-label">Demo workspace</span><label class="role-control"><span class="sr-only">Preview role</span><select id="role-select" aria-label="Preview role">${optionList(Object.entries(roles), state.role)}</select></label><span class="avatar" title="${esc(name)}" aria-hidden="true">${esc(name.split(' ').slice(0, 2).map(part => part[0]).join(''))}</span></div></header>
+    <div class="workspace-content"><header class="topbar"><div class="topbar-start">${button('Menu', 'menu', 'secondary')}<span>${esc(page === 'permission-request' ? 'Permissions' : navItems().find(([key]) => key === page)?.[1] || 'Help & support')}</span></div><div class="account"><span class="demo-label">Demo workspace</span>${isEmployer() ? `<label class="role-control"><span class="sr-only">Preview employer role</span><select id="role-select" aria-label="Preview employer role">${optionList(employerRoles, state.role)}</select></label>` : ''}<span class="avatar" title="${esc(name)}" aria-hidden="true">${esc(name.split(' ').slice(0, 2).map(part => part[0]).join(''))}</span></div></header>
       <main id="main" tabindex="-1">${body}</main></div></div>`;
 }
 
@@ -128,17 +169,18 @@ function offerPage() {
 }
 
 const formFields = {
-  Personal: [['Full name', 'name'], ['Address', 'address']], Employment: [['Previous employer', 'employer'], ['Job title', 'title']],
+  'Personal details': [['Full name', 'name'], ['Phone number', 'phone'], ['Address', 'address']], Employment: [['Previous employer', 'employer'], ['Job title', 'title']],
   Education: [['Institution', 'school'], ['Qualification', 'qualification']], Payroll: [['Bank name', 'bank'], ['Payroll reference', 'payroll']],
-  References: [['Reference name', 'reference'], ['Reference email', 'referenceEmail'], ['Declaration notes', 'declaration']]
+  References: [['Reference name', 'reference'], ['Reference email', 'referenceEmail'], ['Declaration notes', 'declaration']], Documents: []
 };
 
 function formsPage() {
   const person = hire();
-  const fields = formFields[formSection].map(([label, key]) => input(label, key, person.forms[key] || '')).join('');
+  const fields = formFields[formSection].map(([label, key]) => input(label, key, key === 'name' ? person.name : person.forms[key] || '', key === 'name' ? 'readonly' : key === 'phone' ? 'type="tel"' : '')).join('');
   const uploaded = person.uploads.filter(upload => upload.kind === 'Onboarding document');
-  const formBody = `<div class="form-grid">${fields}</div><label class="field">Supporting document, such as a visa or work permit<input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"></label><div class="actions"><button class="button secondary" type="submit" name="intent" value="draft">Save draft</button><button class="button primary" type="submit" name="intent" value="submit">Submit forms</button></div>`;
-  return heading('Forms & documents', 'Complete your details and attach supporting documents.') + `<div class="columns">${panel('Your information', tabs(Object.keys(formFields), formSection, 'form-section') + form('joiner-forms', formBody))}${panel('Submission status', `${chip(person.tasks.find(task => task.id === 'forms')?.done ? 'Submitted' : 'Pending')}${uploaded.length ? `<ul class="simple-list">${uploaded.map(file => `<li>${esc(file.name)} ${chip(file.status)}</li>`).join('')}</ul>` : empty('No documents attached.')}`)}</div>`;
+  const attachment = formSection === 'Documents' ? '<label class="field">Supporting document, such as a visa or work permit<input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"></label>' : '';
+  const formBody = `<div class="form-grid">${fields}</div>${attachment}<div class="actions"><button class="button primary" type="submit" name="intent" value="${formSection === 'Documents' ? 'submit' : 'next'}">${formSection === 'Documents' ? 'Submit details' : 'Save and continue'}</button><button class="button secondary" type="submit" name="intent" value="draft">Save draft</button></div>`;
+  return heading('Add your details', `Welcome, ${person.name.split(' ')[0]}. Complete your details and attach any supporting documents.`) + `<div class="columns">${panel('Your information', tabs(Object.keys(formFields), formSection, 'form-section') + form('joiner-forms', formBody))}${panel('Submission status', `${chip(person.tasks.find(task => task.id === 'forms')?.done ? 'Submitted' : 'Pending')}${uploaded.length ? `<ul class="simple-list">${uploaded.map(file => `<li>${esc(file.name)} ${chip(file.status)}</li>`).join('')}</ul>` : empty('No documents attached.')}`)}</div>`;
 }
 
 function readyPage() {
@@ -170,6 +212,21 @@ function employerPage() {
   const people = state.hires;
   const rows = people.map(person => `<tr><td><button type="button" class="text-button" data-action="open-record" data-id="${esc(person.id)}">${esc(person.name)}</button><small>${esc(person.email)}</small></td><td>${esc(dateFor(person.start))}</td><td>${esc(person.employer)}</td><td>${chip(person.status)}</td></tr>`).join('');
   return heading('Employer dashboard', 'Track starts, assign work, and follow up with new joiners.', ['hr', 'recruiter'].includes(state.role) ? button('Invite joiner', 'invite') : '') + `<div class="metrics"><div class="panel metric">${icon('people')}<div><span>New joiners</span><strong>${people.length}</strong></div></div><div class="panel metric">${icon('clock')}<div><span>Pending</span><strong>${people.filter(person => person.status === 'Pending').length}</strong></div></div><div class="panel metric">${icon('check')}<div><span>Approved</span><strong>${people.filter(person => person.status === 'Approved').length}</strong></div></div></div>${panel('New joiners', `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Start date</th><th>Employer</th><th>Overall status</th></tr></thead><tbody>${rows}</tbody></table></div>`)}`;
+}
+
+function permissionsPage() {
+  const requests = state.accessRequests.filter(request => request.status === permissionsView);
+  const rows = requests.map(request => `<tr><td><strong>${esc(request.name)}</strong></td><td>${esc(request.email)}</td><td>${chip(request.status === 'Pending' ? 'Pending approval' : request.status)}</td><td>${button('Review', 'open-permission', 'secondary', request.id)}</td></tr>`).join('');
+  return heading('Employee access requests', 'Review requests from new joiners before granting access.') + panel('Permissions', tabs(['Pending', 'Approved', 'Declined'], permissionsView, 'permission-tab') + (rows ? `<div class="table-wrap"><table><thead><tr><th scope="col">Submitted name</th><th scope="col">Email</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead><tbody>${rows}</tbody></table></div>` : empty(`No ${permissionsView.toLowerCase()} requests.`)));
+}
+
+function permissionRequestPage() {
+  const request = state.accessRequests.find(item => item.id === reviewedRequestId);
+  if (!request) return permissionsPage();
+  const offer = OnboardAuth.offerFor(state.hires, request);
+  const matching = OnboardAuth.offerMatches(offer, request);
+  const description = !offer ? 'No issued offer was found for this email.' : matching ? 'The name and email match an issued offer.' : 'The submitted name differs from the offer letter.';
+  return heading('Review access request', 'Compare the employee’s signup with the offer before approving.', link('Back to permissions', 'permissions')) + `<div class="columns">${panel('Request details', `<dl class="details"><dt>Submitted name</dt><dd>${esc(request.name)}</dd><dt>Name on offer letter</dt><dd>${esc(offer?.name || 'No issued offer found')}</dd><dt>Email address</dt><dd>${esc(request.email)}</dd><dt>Offer email</dt><dd>${esc(offer?.email || '—')}</dd><dt>Employer</dt><dd>${esc(offer?.employer || '—')}</dd></dl>`)}${panel('Access decision', `${chip(request.status === 'Pending' ? 'Pending approval' : request.status)}<p class="decision-detail">${description}</p>${request.status === 'Pending' ? `<div class="actions">${matching ? button('Approve access', 'approve-access', 'primary', request.id) : ''}${button('Decline request', 'decline-access', 'secondary', request.id)}</div>` : ''}`)}</div>`;
 }
 
 function hireSelect() {
@@ -230,27 +287,36 @@ function supportPage() {
 }
 
 function accessPage(page) {
+  const request = state.accessRequests.find(item => item.id === pendingRequestId);
+  const ready = request?.status === 'Approved';
+  const loginFields = prefill => input('Email address', 'email', prefill || '', 'type="email" required autocomplete="username" maxlength="254"') + input('Password', 'password', '', 'type="password" required autocomplete="current-password" maxlength="128"');
+  const back = '<a href="#signin" class="auth-link">Back to login options</a>';
+  const sampleEmployee = state.hires.find(person => person.id === 'avery');
   const screens = {
-    signin: ['Sign in', 'Choose a role to explore the demo workspace.', form('signin', select('Role', 'role', Object.entries(roles), state.role), 'Open workspace') + `<div class="actions">${link('Create account', 'signup')}${link('Find your employer', 'find')}</div>`],
-    signup: ['Create account', 'Create a sample new joiner or apply as an employer.', form('signup', select('Account type', 'role', [['joiner', 'New joiner'], ['employer', 'Employer']], 'joiner') + input('Full name', 'name', '', 'required maxlength="80"') + input('Email', 'email', '', 'required type="email"') + input('Expected start date', 'start', hire().start, 'type="date"'), 'Continue')],
-    find: ['Find your employer', 'Choose an approved employer to open your onboarding workspace.', `<label class="field">Search employers<input id="employer-search" type="search" placeholder="Employer name"></label><ul class="simple-list" id="employer-results">${state.employers.filter(item => item.status === 'Approved' && item.active).map(item => `<li data-employer="${esc(item.name.toLowerCase())}"><div><strong>${esc(item.name)}</strong><small>${esc(item.domain)}</small></div>${button('Open employer', 'select-employer', 'secondary', item.id)}</li>`).join('')}</ul>`],
-    application: ['Employer application', 'Send your company details to the platform administrator.', form('application', input('Company name', 'name', '', 'required maxlength="100"') + input('Work domain', 'domain', '', 'required maxlength="100"') + input('Hiring contact email', 'email', '', 'required type="email"'), 'Request approval') + `<ul class="simple-list">${state.employers.map(item => `<li><strong>${esc(item.name)}</strong>${chip(item.status)}</li>`).join('')}</ul>`]
+    signin: ['Welcome to Onboard', 'Choose how you want to access onboarding.', `<div class="login-choices"><section class="login-choice">${icon('people')}<h2>Employee</h2><p>Request access or continue your onboarding.</p>${link('Employee sign in', 'employee-login', 'primary')}<a href="#signup" class="auth-link">Request employee access</a></section><section class="login-choice">${icon('company')}<h2>Employer</h2><p>Review employee access requests and manage onboarding.</p>${link('Employer sign in', 'employer-login', 'primary')}</section></div>`],
+    signup: ['Request employee access', 'Enter your full name and email as they appear on your offer letter.', `<p class="sample-hint"><strong>Demo offer:</strong> ${esc(sampleEmployee?.name || 'Avery Rao')} · ${esc(sampleEmployee?.email || 'avery@example.com')}</p>` + form('employee-signup', input('Full name as shown on your offer letter', 'name', '', 'required maxlength="100" autocomplete="name"') + input('Email address', 'email', '', 'required type="email" autocomplete="username" maxlength="254"') + input('Create password', 'password', '', 'required type="password" minlength="8" maxlength="128" autocomplete="new-password" aria-describedby="password-hint"') + '<small id="password-hint">Use at least 8 characters. Choose a sample password for this demo.</small>', 'Submit for approval') + '<div class="auth-links"><a href="#employee-login" class="auth-link">Already requested access? Sign in</a></div>'],
+    pending: [ready ? 'Your access is approved' : request?.status === 'Declined' ? 'Your request was declined' : 'Waiting for employer approval', ready ? 'You can now sign in and add your onboarding details.' : request?.status === 'Declined' ? 'Check the name and email on your offer letter before submitting a new request.' : 'Your request was sent to your employer. You can sign in once they approve it.', `<div class="access-state">${chip(ready ? 'Approved' : request?.status === 'Declined' ? 'Declined' : 'Pending approval')}</div>${request ? `<dl class="details access-summary"><dt>Name</dt><dd>${esc(request.name)}</dd><dt>Email</dt><dd>${esc(request.email)}</dd></dl>` : ''}<div class="actions">${request?.status === 'Declined' ? link('Request employee access', 'signup', 'primary') : link(ready ? 'Employee sign in' : 'Back to sign in', 'employee-login', ready ? 'primary' : 'secondary')}</div>`],
+    'employee-login': ['Employee sign in', 'Sign in with the account your employer approved.', (ready ? `<div class="access-state">${chip('Approved')}</div>` : '') + form('employee-login', loginFields(request?.email), 'Sign in') + `<div class="auth-links"><a class="auth-link" href="#signup">Request employee access</a>${back}</div>`],
+    'employer-login': ['Employer sign in', 'Sign in to review employee access requests.', '<p class="sample-hint"><strong>Demo employer:</strong> hr@cedar.example<br><strong>Password:</strong> OnboardDemo!24</p>' + form('employer-login', loginFields(), 'Sign in') + `<div class="auth-links">${back}<a class="auth-link" href="#application">Register an employer</a></div>`],
+    application: ['Employer application', 'Send your company details to the platform administrator.', form('application', input('Company name', 'name', '', 'required maxlength="100"') + input('Work domain', 'domain', '', 'required maxlength="100"') + input('Hiring contact email', 'email', '', 'required type="email"'), 'Request approval') + `<div class="auth-links">${back}</div>`]
   };
   const [title, description, body] = screens[page];
-  return `<main class="access-layout" id="main" tabindex="-1"><section class="access-side"><a class="brand" href="#signin">${logo()}</a><div><h1>Employee onboarding</h1><p>Manage offers, paperwork, and first-day tasks in one workspace.</p></div>${link('Back to workspace', navItems()[0][0])}</section><section class="access-main"><div class="panel"><h2>${title}</h2><p>${description}</p>${body}</div></section></main>`;
+  return `<div class="auth-layout"><header class="auth-top"><a class="brand" href="#signin">${logo()}</a><span>Demo workspace</span></header><main class="auth-main ${page === 'signin' ? 'auth-wide' : ''}" id="main" tabindex="-1"><section class="panel auth-panel"><h1>${title}</h1><p class="muted">${description}</p>${accessError ? `<p class="auth-error" role="alert">${esc(accessError)}</p>` : ''}${body}</section></main></div>`;
 }
 
 const view = {
   home: homePage, offer: offerPage, forms: formsPage, ready: readyPage, company: () => trackPage('Company'),
   project: () => trackPage('Project'), messages: messagesPage, feedback: feedbackPage, employer: employerPage,
-  record: recordPage, tasks: tasksPage, review: reviewPage, templates: templatesPage, content: contentPage,
+  permissions: permissionsPage, 'permission-request': permissionRequestPage, record: recordPage, tasks: tasksPage, review: reviewPage, templates: templatesPage, content: contentPage,
   approvals: approvalsPage, settings: settingsPage, help: supportPage
 };
 
 function render() {
+  syncSession();
   const page = pageKey();
+  if (location.hash !== `#${page}`) history.replaceState(null, '', `#${page}`);
   app.innerHTML = accessPages.includes(page) ? accessPage(page) : shell(page, view[page]());
-  document.title = `${app.querySelector('.page-heading h1, .access-main h2, .welcome h1')?.textContent || 'Onboarding'} · Onboard`;
+  document.title = `${app.querySelector('main h1')?.textContent || 'Onboarding'} · Onboard`;
 }
 
 function openDialog(title, body) {
@@ -272,10 +338,24 @@ function updateTask(id, done = true) {
 }
 
 function changeRole(role) {
-  if (!Object.hasOwn(roles, role)) return;
+  if (session?.kind !== 'employer' || session.role === 'admin' || !employerRoles.some(([key]) => key === role)) return;
   state.role = role;
+  session.role = role;
+  sessionStorage.setItem(sessionKey, JSON.stringify(session));
   recordTab = 'Tasks';
-  finish(`Viewing as ${roles[role]}.`, navItems()[0][0]);
+  go('employer');
+  flash(`Viewing as ${roles[role]}.`);
+}
+
+function rememberRequest(request) {
+  pendingRequestId = request.id;
+  sessionStorage.setItem('onboard-pending-v1', request.id);
+}
+
+function setSession(value) {
+  session = value;
+  if (value) sessionStorage.setItem(sessionKey, JSON.stringify(value));
+  syncSession();
 }
 
 function inviteFields() {
@@ -283,7 +363,11 @@ function inviteFields() {
 }
 
 function createHire(details) {
-  const person = newHire({ ...details, id: crypto.randomUUID() });
+  const email = OnboardAuth.email(details.email);
+  const name = OnboardAuth.name(details.name);
+  if (!name) throw new Error('Enter a full name.');
+  if (state.hires.some(person => OnboardAuth.email(person.email) === email)) throw new Error('A joiner record already exists for this email.');
+  const person = newHire({ ...details, name, email, id: crypto.randomUUID() });
   const tasks = state.template.state === 'Draft' ? state.template.publishedTasks : state.template.tasks;
   person.tasks = tasks.map(task => ({ ...task, done: false }));
   state.hires.push(person);
@@ -309,6 +393,40 @@ async function addDocument(file, kind) {
 const actions = {
   menu: () => document.querySelector('#sidebar').classList.toggle('open'),
   'close-dialog': () => dialog.close(),
+  'sign-out': () => {
+    setSession(null);
+    pendingRequestId = null;
+    reviewedRequestId = null;
+    sessionStorage.removeItem('onboard-pending-v1');
+    sessionStorage.removeItem('onboard-review-v1');
+    go('signin');
+  },
+  'permission-tab': id => { permissionsView = id; render(); },
+  'open-permission': id => {
+    if (!isHR()) return;
+    reviewedRequestId = id;
+    sessionStorage.setItem('onboard-review-v1', id);
+    go('permission-request');
+  },
+  'approve-access': id => {
+    if (!isHR()) return;
+    const request = state.accessRequests.find(item => item.id === id && item.status === 'Pending');
+    if (!request) return;
+    const offer = OnboardAuth.offerFor(state.hires, request);
+    if (!OnboardAuth.offerMatches(offer, request)) return;
+    Object.assign(request, { status: 'Approved', hireId: offer.id });
+    permissionsView = 'Approved';
+    finish('Employee access approved.', 'permissions');
+  },
+  'decline-access': id => {
+    if (!isHR()) return;
+    const request = state.accessRequests.find(item => item.id === id && item.status === 'Pending');
+    if (!request) return;
+    request.status = 'Declined';
+    delete request.credential;
+    permissionsView = 'Declined';
+    finish('Employee access declined.', 'permissions');
+  },
   'toggle-task': id => {
     const task = hire().tasks.find(item => item.id === id);
     if (!task || (task.owner !== state.role && !(isHR() && task.owner !== 'joiner'))) return;
@@ -390,13 +508,7 @@ const actions = {
     finish(item.active ? 'Employer site activated.' : 'Employer site paused.');
   },
   'toggle-messages': () => { state.communications = !state.communications; finish('Messaging setting saved.'); },
-  'resolve-support': id => { state.support.find(item => item.id === id).status = 'Resolved'; finish('Support request resolved.'); },
-  'select-employer': id => {
-    const employer = state.employers.find(item => item.id === id);
-    hire().employer = employer.name;
-    state.role = 'joiner';
-    finish(`Opened ${employer.name}.`, 'home');
-  }
+  'resolve-support': id => { state.support.find(item => item.id === id).status = 'Resolved'; finish('Support request resolved.'); }
 };
 
 const submitForms = {
@@ -411,7 +523,11 @@ const submitForms = {
     await addDocument(file, 'Onboarding document');
     Object.assign(hire().forms, fields);
     if (intent === 'submit') updateTask('forms');
-    finish(intent === 'submit' ? 'Forms submitted for review.' : 'Draft saved.');
+    if (intent === 'next') {
+      const sections = Object.keys(formFields);
+      formSection = sections[sections.indexOf(formSection) + 1];
+    }
+    finish(intent === 'submit' ? 'Details submitted for review.' : intent === 'next' ? 'Details saved.' : 'Draft saved.');
   },
   message: ({ text }) => {
     if (!text.trim()) throw new Error('Enter a message first.');
@@ -464,12 +580,42 @@ const submitForms = {
     state.support.push({ ...fields, from: state.role === 'joiner' ? hire().name : roles[state.role], id: crypto.randomUUID(), status: 'Open' });
     finish('Support request sent.');
   },
-  signin: ({ role }) => changeRole(role),
-  signup: ({ role, ...fields }) => {
-    if (role === 'employer') { go('application'); return; }
-    createHire({ ...fields, start: fields.start || hire().start });
-    state.role = 'joiner';
-    finish('Sample account created.', 'find');
+  'employee-signup': async ({ name, email, password }) => {
+    const submitted = { name: OnboardAuth.name(name), email: OnboardAuth.email(email) };
+    if (!submitted.name || password.length < 8 || password.length > 128) throw new Error('Enter your full name and a password with at least 8 characters.');
+    const credential = await OnboardAuth.credential(password);
+    state = readState();
+    syncSession();
+    const previous = state.accessRequests.find(request => request.email === submitted.email);
+    if (previous && previous.status !== 'Declined') throw new Error('An access request already exists for this email. Use employee sign-in to check its status.');
+    const request = { ...submitted, credential, id: previous?.id || crypto.randomUUID(), status: 'Pending' };
+    if (previous) Object.assign(previous, request);
+    else state.accessRequests.push(request);
+    rememberRequest(request);
+    finish('Request submitted for employer approval.', 'pending');
+  },
+  'employee-login': async ({ email, password }) => {
+    const address = OnboardAuth.email(email);
+    const request = state.accessRequests.find(item => item.email === address);
+    if (!request?.credential || !(await OnboardAuth.matches(password, request.credential))) throw new Error('Email or password is incorrect.');
+    state = readState();
+    syncSession();
+    const current = state.accessRequests.find(item => item.id === request.id);
+    if (!current || current.credential?.hash.join() !== request.credential.hash.join()) throw new Error('Please try signing in again.');
+    rememberRequest(current);
+    if (current.status !== 'Approved') { go('pending'); return; }
+    setSession({ kind: 'employee', requestId: current.id, hireId: current.hireId });
+    formSection = 'Personal details';
+    surveyTrack = 'Company';
+    go(hire()?.tasks.find(task => task.id === 'forms')?.done ? 'home' : 'forms');
+  },
+  'employer-login': ({ email, password }) => {
+    const account = OnboardAuth.demoAccounts[OnboardAuth.email(email)];
+    if (account?.password !== password) throw new Error('Email or password is incorrect.');
+    setSession({ kind: 'employer', role: account.role, activeHire: state.hires[0]?.id });
+    permissionsView = 'Pending';
+    recordTab = 'Tasks';
+    go(account.role === 'admin' ? 'approvals' : 'employer');
   },
   application: fields => {
     if (state.employers.some(item => item.domain.toLowerCase() === fields.domain.toLowerCase())) throw new Error('This work domain already has an application.');
@@ -500,7 +646,16 @@ document.addEventListener('submit', async event => {
   buttons.forEach(button => { button.disabled = true; });
   const fields = Object.fromEntries(new FormData(event.target));
   try { await handler(fields, event.submitter?.value); }
-  catch (error) { state = JSON.parse(snapshot); flash(error.name === 'QuotaExceededError' ? 'Browser storage is full. Use smaller sample files.' : error.message); }
+  catch (error) {
+    state = JSON.parse(snapshot);
+    const message = error.name === 'QuotaExceededError' ? 'Browser storage is full. Use smaller sample files.' : error.message;
+    if (accessPages.includes(pageKey())) {
+      accessError = message;
+      const existing = app.querySelector('.auth-error');
+      if (existing) existing.textContent = message;
+      else app.querySelector('.auth-panel > p').insertAdjacentHTML('afterend', `<p class="auth-error" role="alert">${esc(message)}</p>`);
+    } else flash(message);
+  }
   finally { buttons.forEach(button => { button.disabled = false; }); }
 });
 
@@ -509,13 +664,16 @@ document.addEventListener('change', event => {
   if (event.target.id === 'hire-select') { state.activeHire = event.target.value; save(); render(); }
 });
 
-document.addEventListener('input', event => {
-  if (event.target.id !== 'employer-search') return;
-  const query = event.target.value.trim().toLowerCase();
-  document.querySelectorAll('[data-employer]').forEach(row => { row.hidden = !row.dataset.employer.includes(query); });
+window.addEventListener('storage', event => {
+  if (event.key !== storageKey) return;
+  const previousSession = session;
+  state = readState();
+  syncSession();
+  if (previousSession !== session || ['pending', 'permissions', 'permission-request'].includes(pageKey())) render();
 });
 
 window.addEventListener('hashchange', () => {
+  accessError = '';
   render();
   document.querySelector('main')?.focus({ preventScroll: true });
   window.scrollTo(0, 0);

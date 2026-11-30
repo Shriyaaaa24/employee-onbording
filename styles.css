@@ -134,13 +134,32 @@ th, td { padding: .62rem .5rem; border-bottom: 1px solid var(--line); vertical-a
 th { font-weight: 650; color: var(--muted); background: #fbf6f1; }
 tr:last-child td { border-bottom: 0; }
 
-.access-layout { max-width: 1080px; min-height: 100dvh; display: grid; align-items: center; grid-template-columns: 1fr 1fr; gap: clamp(1.2rem, 5vw, 4rem); }
-.access-side { display: grid; align-content: space-between; gap: 2rem; background: #fff1e7; border: 1px solid #f4d6c4; border-radius: 1rem; min-height: 400px; padding: clamp(1rem, 4vw, 2.3rem); }
-.access-side p { margin-top: .6rem; color: var(--muted); }
-.access-main .panel { padding: clamp(1.15rem, 4vw, 2rem); }
-.access-main .panel > h2 { font-size: 1.7rem; margin: 0; }
-.access-main #employer-search { margin-bottom: .65rem; }
-.access-main .field:has(#employer-search) { margin-top: .75rem; }
+.auth-layout { min-height: 100dvh; background: radial-gradient(ellipse at top right, #fff0e4 0, transparent 50%), var(--background); }
+.auth-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 72px; padding: .8rem clamp(1rem, 5vw, 3rem); background: var(--paper); border-bottom: 1px solid var(--line); }
+.auth-top > span { color: var(--muted); font-size: .88rem; }
+.auth-main { max-width: 608px; padding: clamp(1.25rem, 7vw, 5rem) 1rem 3rem; }
+.auth-wide { max-width: 850px; }
+.auth-panel { padding: clamp(1.25rem, 5vw, 2.75rem); }
+.auth-panel h1 { font-size: clamp(1.9rem, 4.5vw, 2.7rem); }
+.auth-panel > p { margin-top: .65rem; }
+.auth-panel .form { margin-top: 1.2rem; gap: 1rem; }
+.auth-panel .form .actions, .auth-panel .form .primary { width: 100%; }
+.auth-panel .form .actions { margin-top: .15rem; }
+.auth-panel .form .primary { min-height: 44px; }
+.auth-links { display: flex; flex-wrap: wrap; gap: .55rem 1rem; margin-top: 1rem; }
+.auth-link { color: var(--orange); font-weight: 650; text-underline-offset: .18em; }
+.auth-link:hover { color: var(--orange-hover); }
+.login-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1.5rem; }
+.login-choice { display: grid; justify-items: start; align-content: start; gap: .75rem; border: 1px solid var(--line); border-radius: .8rem; padding: clamp(1rem, 3vw, 1.5rem); }
+.login-choice > .icon { width: 2.5rem; height: 2.5rem; color: var(--orange); background: var(--orange-light); }
+.login-choice p { min-height: 3rem; color: var(--muted); }
+.sample-hint, .auth-error { background: var(--orange-light); color: #73351c; border-radius: .5rem; padding: .65rem .8rem; font-size: .9rem; overflow-wrap: anywhere; }
+.auth-error { border-left: 3px solid var(--orange); }
+.access-state { margin-top: 1rem; }
+.access-summary { margin: .85rem 0; padding: .8rem; background: var(--background); border: 1px solid var(--line); border-radius: .55rem; }
+.decision-detail { margin: .65rem 0; color: var(--muted); }
+input[readonly] { background: var(--background); }
+.sidebar-footer > .button { margin: .35rem .55rem; }
 dialog { width: min(510px, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 1.3rem; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: .8rem; }
 dialog::backdrop { background: #3420126b; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .6rem; }
@@ -162,13 +181,13 @@ dialog > p { margin-bottom: .75rem; }
   .layout { min-height: 100svh; }
   main, .topbar { padding-left: 1rem; padding-right: 1rem; }
   main { padding-top: 1.3rem; }
-  .columns, .access-layout { grid-template-columns: minmax(0, 1fr); }
+  .columns, .login-choices { grid-template-columns: minmax(0, 1fr); }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric:last-child { grid-column: 1 / -1; }
   .metric { min-height: auto; padding: .75rem; }
   .demo-label, .account > .avatar, .welcome-art { display: none; }
   .welcome { min-height: auto; }
-  .access-side { min-height: 230px; }
+  .login-choice p { min-height: auto; }
   .simple-list li { flex-wrap: wrap; }
 }
 @media (max-width: 380px) {

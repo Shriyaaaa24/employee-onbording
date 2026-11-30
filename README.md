@@ -1,6 +1,6 @@
 # Onboard
 
-Onboard is a white-and-orange employee onboarding prototype. The new joiner, employer team and platform administrator share a sample workspace. The role selector lets you try each handoff from the same browser.
+Onboard is a white-and-orange employee onboarding demo with separate employee and employer sign-in. The employer grants employee access through Permissions before the employee can enter the workspace.
 
 ## Run locally
 
@@ -8,9 +8,11 @@ From this folder, run `python -m http.server 8000 --bind 127.0.0.1` and open [On
 
 ## Try a handoff
 
-1. Use the default new joiner to return a signed sample offer and submit sample forms.
-2. Switch to **HR Onboarding** to review the files, update joining details or request a correction. Switch to **IT**, **Office Admin** or **Project manager** to update assigned tasks.
-3. Switch back to **New joiner** to see the updated checklist, send a request, and submit feedback on both tracks.
-4. Use **Account access** to try employer registration, then switch to **Platform admin** to approve it and manage support requests.
+1. On the welcome page, select **Request employee access** and use **Avery Rao** and **avery@example.com**. Create a sample password with at least eight characters. Wait for the **Pending approval** confirmation.
+2. In the same browser, go back to the login options and sign in as the employer with **hr@cedar.example** and **OnboardDemo!24**.
+3. Open **Permissions**, review Avery’s request against the sample offer, and click **Approve access**. Use **Sign out** to return to the welcome page.
+4. Sign in as Avery using the email and password you entered in step 1. Add your details, save a draft, or submit the completed sections. You can also open the onboarding checklist or offer letter from the workspace.
 
-This is a browser-local demo. Changes and sample files are saved in that browser only. Role switching simulates each workspace with no authentication or server-side access controls. Invitations, verification requests, and messages stay within the demo. Use fictional data and files. The detailed checklist is the basis for the prototype timeline, including formal feedback in week 12. Overall approval is a manual HR action in this prototype.
+The employer demo account can preview team roles such as IT or Project manager. Sign in through the employer form with **admin@onboard.example** and **OnboardAdmin!24** to review employer applications or support requests as the platform administrator.
+
+This is a browser-local demo. Requests, hashed employee passwords, details, and sample files stay in that browser profile. Sign-in and approval are simulated in the browser. Use fictional data, files, and passwords. The demo matches a request to an issued offer by email and compares the name after ignoring letter case and extra whitespace. Access approval and overall onboarding approval are separate decisions. The checklist includes final feedback in week 12.
