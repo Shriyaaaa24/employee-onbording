@@ -6,7 +6,7 @@ import json
 import secrets
 import sqlite3
 import unicodedata
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 
 ROLES = {
@@ -186,7 +186,7 @@ def progress(state, person):
 
 @contextmanager
 def database(path, write=False):
-    with sqlite3.connect(path, timeout=15) as connection:
+    with closing(sqlite3.connect(path, timeout=15)) as connection, connection:
         if write:
             connection.execute('BEGIN IMMEDIATE')
         state = json.loads(connection.execute('SELECT data FROM demo WHERE id = 1').fetchone()[0])
@@ -197,7 +197,7 @@ def database(path, write=False):
 
 def initialize(path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path, timeout=15) as connection:
+    with closing(sqlite3.connect(path, timeout=15)) as connection, connection:
         connection.execute('CREATE TABLE IF NOT EXISTS demo (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
         connection.execute('INSERT OR IGNORE INTO demo VALUES (1, ?)', (json.dumps(seed()),))
         connection.execute('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
