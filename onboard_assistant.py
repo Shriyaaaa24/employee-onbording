@@ -32,7 +32,7 @@ EMPLOYEE = (
     Topic(('return signed offer', 'offer letter', 'download offer', 'sign my offer'),
           'Open Offer letter to download the sample offer and return the signed copy. If HR requests a correction, use Resubmit document on that page.', (('Offer letter', '/offer'),)),
     Topic(('add my details', 'upload documents', 'personal details', 'employment education payroll', 'forms', 'save draft'),
-          'Open My details. Use Save and continue to move through the sections or Save draft to return later. In Documents, attach the required files and submit your details.', (('My details', '/details'),)),
+          'Open Forms & documents, choose a checklist item, and upload its file. Mark the work permit or visa not applicable if you do not need one. Once your checklist is ready, choose Submit documents.', (('Forms & documents', '/details'),)),
     Topic(('who is my buddy', 'buddy', 'who to contact', 'ask hr', 'message', 'get help', 'raise a request'),
           'Use Messages & requests to contact your onboarding team or send a new request.', (('Messages & requests', '/messages'),), 'contacts'),
     Topic(('orientation', 'company onboarding', 'benefits', 'policies', 'timesheets', 'training'),

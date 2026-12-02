@@ -26,7 +26,8 @@ The employer demo account can preview team roles such as IT or Project manager. 
 Set `AI_GATEWAY_API_KEY` and `ONBOARD_AI_MODEL` in the terminal environment before running Onboard to enable generated answers for general help questions. Use a model ID from the [Gateway catalog](https://ai-gateway.vercel.sh/v1/models). The app uses the [Gateway’s Python-compatible Chat Completions endpoint](https://vercel.com/docs/ai-gateway/sdks-and-apis/python).
 
 The model receives the current question and the relevant workspace help text. Personal record lookups run locally, and Onboard does not automatically send employee records or chat history to the model. The app uses the local guide if the model is unconfigured or unavailable.
-- In **Document review**, HR can request a correction with a note. The employee opens **Needs resubmission** on their dashboard, offer page, or details page and uploads a replacement. HR can then review it from Notifications.
+- Employees upload each required file in **Forms & documents**. The pre-joining checklist covers personal information and address, previous employment, education, bank details, the employment application, the criminal history declaration, references, and work permit or visa documentation. Mark the permit or visa not applicable when appropriate. Use **Submit documents** once the checklist is ready. The signed offer and first-week income tax declaration have separate upload flows.
+- In **Document review**, HR can request a correction with a note. The employee opens **Needs resubmission** on their dashboard, offer page, or forms page and uploads a replacement. HR can then review it from Notifications.
 
 ## Run a joining batch of 100
 

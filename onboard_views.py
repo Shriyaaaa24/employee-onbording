@@ -6,10 +6,11 @@ from urllib.parse import urlencode
 
 from onboard_assistant import SUGGESTIONS, gateway_configured, history as assistant_history
 from onboard_model import (
-    FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, access_for, corrections, date_label, progress,
+    FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, SUBMISSION_FILES,
+    access_for, corrections, date_label, progress, submission_checklist,
 )
 
-EMPLOYEE_NAV = [('/home', 'My onboarding', '⌂'), ('/offer', 'Offer letter', '▱'), ('/details', 'My details', '▤'),
+EMPLOYEE_NAV = [('/home', 'My onboarding', '⌂'), ('/offer', 'Offer letter', '▱'), ('/details', 'Forms & documents', '▤'),
                 ('/ready', 'Getting ready', '▦'), ('/company', 'Company onboarding', '▥'), ('/project', 'Project onboarding', '◇'),
                 ('/messages', 'Messages & requests', '☏'), ('/assistant', 'AI assistant', '✦'), ('/feedback', 'Feedback', '☆')]
 EMPLOYER_NAV = [('/employer', 'Employer dashboard', '⌂'), ('/batches', 'Joining batches', '▦'), ('/candidates', 'Candidate directory', '♧'),
@@ -32,7 +33,7 @@ def link(label, path, style='secondary'):
 
 
 def chip(label):
-    good = label in {'Approved', 'Access granted', 'Ready', 'Completed', 'Complete', 'Reviewed', 'Returned', 'Submitted', 'Active', 'Published', 'Resolved'}
+    good = label in {'Approved', 'Access granted', 'Ready', 'Completed', 'Complete', 'Reviewed', 'Returned', 'Submitted', 'Uploaded', 'Not applicable', 'Active', 'Published', 'Resolved'}
     return f'<span class="chip {"good" if good else "waiting"}">{e(label)}</span>'
 
 
@@ -312,7 +313,7 @@ class Views:
             verification += '<div class="actions">' + self.action('/verification', 'Record verification request' if person['verification'] == 'Not requested' else 'Mark verification reviewed', id=person['id']) + '</div>'
         return (heading('Document review', f'Review submissions and request corrections for {person["name"]}.', self.candidate_select('/documents', person))
                 + f'<div class="columns">{panel("Submitted documents", docs)}<div class="stack">{panel("Background verification", verification)}'
-                f'{panel("Submitted form details", facts(details) if details else empty("No form details saved yet."))}</div></div>')
+                f'{panel("Employee form details", facts(details) if details else empty("No form details saved yet."))}</div></div>')
 
     def employee_corrections(self, person, kind=''):
         rows = [f'<div><strong>{e(file["name"])}</strong><p>{e(file.get("correction"))}</p></div>{link("Resubmit document", url("/resubmit", file=file["id"]), "primary")}'
@@ -339,7 +340,11 @@ class Views:
                    + panel('Your progress', f'<div class="progress-detail">{ring(info["completed"], info["total"])}<strong>{info["completed"]} of {info["total"]} tasks</strong></div>') + '</div>')
         todo = panel('Your next steps', self.task_list(person, info['remaining'][:5], '/home'))
         side = panel('First day', facts([('Date', date_label(person['start'])), ('Location', person['venue'] or 'To be confirmed')]) + '<div class="actions">' + link('See joining details', '/ready') + '</div>')
-        return welcome + metrics + f'<div class="columns"><div class="stack">{self.employee_corrections(person)}{todo}</div><div class="stack">{side}{self.buddy(person["company_buddy"])}</div></div>'
+        checklist = submission_checklist(person)
+        complete = sum(status in {'Uploaded', 'Reviewed', 'Not applicable'} for _, _, status in checklist)
+        submissions = panel('Forms and documents', f'<p>{complete} of {len(checklist)} pre-joining items ready</p>'
+                            f'<div class="actions">{link("Open submission checklist", "/details")}</div>')
+        return welcome + metrics + f'<div class="columns"><div class="stack">{self.employee_corrections(person)}{todo}</div><div class="stack">{submissions}{side}{self.buddy(person["company_buddy"])}</div></div>'
 
     def offer_page(self):
         person = self.person()
@@ -356,23 +361,60 @@ class Views:
             action += self.form('/offer', upload, 'Return signed offer', upload=True)
         return heading('Offer letter', 'Review your sample offer and return the signed copy.') + f'<div class="columns">{panel("Offer document", preview)}<div class="stack">{panel("Offer status", chip(person["offer"]) + action)}{requested}</div></div>'
 
+    def submission_field(self, person, label, name):
+        saved = person['forms'].get(name, '')
+        if name in {'address', 'declaration'}:
+            return area(label, name, saved)
+        kind = 'tel' if name == 'phone' else 'email' if name == 'reference_email' else 'text'
+        attrs = 'readonly' if name == 'name' else 'maxlength="500"'
+        return field(label, name, person['name'] if name == 'name' else saved, kind, attrs)
+
     def details(self):
         person = self.person()
         section = self.query.get('section', 'Personal details')
         if section not in FORM_FIELDS:
             section = 'Personal details'
-        profile = ''.join(field(label, key, person['name'] if key == 'name' else person['forms'].get(key, ''),
-                                'tel' if key == 'phone' else 'text', 'readonly' if key == 'name' else 'maxlength="500"') for label, key in FORM_FIELDS[section])
-        file = field('Supporting document, such as a visa or work permit', 'file', kind='file', attrs='accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"') if section == 'Documents' else ''
-        buttons = ('<div class="actions"><button class="button primary" type="submit" name="intent" value="'
-                   + ('submit">Submit details' if section == 'Documents' else 'next">Save and continue')
-                   + '</button><button class="button secondary" type="submit" name="intent" value="draft">Save draft</button></div>')
-        fields = hidden('section', section) + f'<div class="form-grid">{profile}</div>' + file + buttons
-        attachments = [f'<div>{e(item["name"])}</div>{chip(item["status"])}' for item in person['documents'] if item['kind'] == 'Onboarding document']
-        current = chip('Submitted' if any(task['id'] == 'forms' and task['done'] for task in person['tasks']) else 'Pending')
-        editor = tabs([(name, url('/details', section=name)) for name in FORM_FIELDS], section) + self.form('/details', fields, '', upload=section == 'Documents')
-        side = self.employee_corrections(person, 'Onboarding document') + panel('Submission status', current + (lines(attachments) if attachments else empty('No documents attached.')))
-        return heading('Add your details', f'Welcome, {person["name"].split()[0]}. Complete your details and supporting documents.') + f'<div class="columns">{panel("Your information", editor)}<div class="stack">{side}</div></div>'
+        hints = {
+            'Personal details': 'Attach a file with your personal information and address.',
+            'Employment': 'Attach your previous employment details. Ask HR what to provide if this is your first job.',
+            'Education': 'Attach a file with your education details.',
+            'Payroll': 'Attach the bank details form used for salary setup. Use fictional information in this demo.',
+            'Application': 'Attach the completed employment application form provided by your employer.',
+            'Declarations': 'Attach your completed criminal history declaration. Use fictional information in this demo.',
+            'References': 'Attach the contact details of your references for the background check.',
+            'Documents': 'Attach your work permit or visa if required. If it does not apply to you, mark it not applicable.',
+            'Income tax declaration': 'After joining, upload the declaration form supplied by your employer when requested.',
+        }
+        profile = ''.join(self.submission_field(person, label, name) for label, name in FORM_FIELDS[section] if name != 'visa_applicability')
+        file_kind = SUBMISSION_FILES[section]
+        tax = section == 'Income tax declaration'
+        file = field(f'File for {file_kind}', 'file', kind='file', attrs='accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" required')
+        fields = hidden('section', section) + hidden('intent', 'upload') + file
+        attachments = [f'<div><strong>{e(item["kind"])}</strong><small>{e(item["name"])}</small></div>{chip(item["status"])}'
+                       for item in person['documents'] if item['kind'] != 'Signed offer']
+        checklist = submission_checklist(person)
+        rows = [f'<div><strong>{e(item_label)}</strong></div>{chip(status)}{link("Upload" if status == "Missing" else "Open", url("/details", section=name))}'
+                for name, item_label, status in checklist]
+        legacy = person['forms_submitted'] and any(status == 'Missing' for _, _, status in checklist)
+        summary = ('<p class="muted">Your earlier submission is saved. The updated checklist shows any newly added items to complete.</p>' if legacy else '')
+        tab_names = {'Documents': 'Work permit or visa'}
+        editor = tabs([(tab_names.get(name, name), url('/details', section=name)) for name in FORM_FIELDS], tab_names.get(section, section))
+        if section in hints:
+            editor += f'<p class="muted">{e(hints[section])}</p>'
+        if section == 'Application' or tax:
+            editor += '<div class="actions">' + link('Ask HR for the form', '/messages') + '</div>'
+        editor += self.form('/details', fields, 'Upload file', upload=True)
+        if section == 'Documents' and person['forms'].get('visa_applicability') != 'Not applicable':
+            editor += '<div class="actions">' + self.action('/details', 'Mark not applicable', section=section, intent='draft', visa_applicability='Not applicable') + '</div>'
+        if profile:
+            draft_fields = hidden('section', section) + hidden('intent', 'draft') + f'<div class="form-grid">{profile}</div>'
+            editor += '<details class="optional-details"><summary>Add details (optional)</summary>' + self.form('/details', draft_fields, 'Save details', 'secondary') + '</details>'
+        submit_status = chip('Submitted') if person['forms_submitted'] and not legacy and not any(status == 'Needs resubmission' for _, _, status in checklist) else ''
+        submit_all = '<div class="actions">' + self.action('/details', 'Submit documents', 'primary', section='Documents', intent='submit') + '</div>'
+        side = (panel('Pre-joining submission checklist', summary + submit_status + lines(rows) + submit_all, 'submission-checklist')
+                + panel('Uploaded documents', lines(attachments) if attachments else empty('No documents attached.')))
+        return (heading('Forms and documents', 'Upload the files from your onboarding checklist and track their status.')
+                + f'<div class="columns"><div class="stack">{panel("Upload documents", editor)}{self.employee_corrections(person)}</div><div class="stack">{side}</div></div>')
 
     def track(self, track):
         person = self.person()
@@ -386,6 +428,10 @@ class Views:
                 side += panel(welcome['title'], f'<p>{e(welcome["body"])}</p>')
         elif path == '/company':
             side = panel('Company resources', lines([f'<div><strong>{e(item["title"])}</strong><p>{e(item["body"])}</p></div>' for item in self.state['content'] if item['type'] == 'Policy']))
+            first_week = ['Flexible benefits plan', 'Medical insurance plan', 'Provident fund account opening or transfer']
+            first_week = [f'<strong>{e(item)}</strong>' for item in first_week]
+            first_week.insert(2, '<div><strong>Income tax declaration</strong></div>' + link('Open', url('/details', section='Income tax declaration')))
+            side += panel('First-week setup', lines(first_week))
         else:
             side = panel('Project details', facts([('Time-entry code', person['work_code'] or 'To be assigned'), ('Budgeted hours', person['hours'] or 'To be assigned')]) + '<div class="actions">' + link('Request access', '/request') + '</div>')
         side += self.buddy(person['project_buddy'] if path == '/project' else person['company_buddy'], path == '/project')

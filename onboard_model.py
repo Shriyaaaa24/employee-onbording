@@ -57,9 +57,23 @@ FORM_FIELDS = {
     'Employment': [('Previous employer', 'employer'), ('Job title', 'title')],
     'Education': [('Institution', 'school'), ('Qualification', 'qualification')],
     'Payroll': [('Bank name', 'bank'), ('Payroll reference', 'payroll')],
-    'References': [('Reference name', 'reference'), ('Reference email', 'reference_email'), ('Declaration notes', 'declaration')],
-    'Documents': [],
+    'Application': [],
+    'Declarations': [('Declaration notes', 'declaration')],
+    'References': [('Reference name', 'reference'), ('Reference email', 'reference_email')],
+    'Documents': [('Work permit or visa required?', 'visa_applicability')],
+    'Income tax declaration': [],
 }
+SUBMISSION_LABELS = {
+    'Personal details': 'Personal information and address',
+    'Employment': 'Previous employment details',
+    'Education': 'Education details',
+    'Payroll': 'Bank account details for salary',
+    'Application': 'Employment application form',
+    'Declarations': 'Criminal history declaration',
+    'References': 'Background-check references',
+    'Documents': 'Work permit or visa',
+}
+SUBMISSION_FILES = {**SUBMISSION_LABELS, 'Income tax declaration': 'Income tax declaration'}
 
 
 def key():
@@ -150,6 +164,27 @@ def check_roster_access(state, request):
 
 def corrections(person):
     return [file for file in person['documents'] if file['status'] == 'Needs resubmission']
+
+
+def submission_task(kind):
+    return {'Signed offer': 'offer', 'Income tax declaration': 'benefits'}.get(kind, 'forms')
+
+
+def submission_checklist(person):
+    forms = person['forms']
+    checklist = []
+    for section, label in SUBMISSION_LABELS.items():
+        files = [file for file in person['documents'] if file['kind'] == label]
+        if any(file['status'] == 'Needs resubmission' for file in files):
+            status = 'Needs resubmission'
+        elif section == 'Documents' and forms.get('visa_applicability') == 'Not applicable':
+            status = 'Not applicable'
+        elif files:
+            status = 'Reviewed' if all(file['status'] == 'Reviewed' for file in files) else 'Uploaded'
+        else:
+            status = 'Missing'
+        checklist.append((section, label, status))
+    return checklist
 
 
 def set_task(person, task_id, done=True):

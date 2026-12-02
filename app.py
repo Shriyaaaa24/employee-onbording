@@ -19,8 +19,9 @@ from batch_views import BatchViews
 from onboard_assistant import HISTORY_LIMIT, answer as assistant_answer, history as assistant_history
 from onboard_batch import HEADERS, MAX_WORKBOOK, IntakeError, csv_bytes, read_intake
 from onboard_model import (
-    DEMO_ACCOUNTS, FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, activity, check_roster_access, clean_email, clean_name, corrections,
-    database, due, initialize, key, new_hire, password_hash, password_matches, set_task,
+    DEMO_ACCOUNTS, FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, SUBMISSION_FILES,
+    activity, check_roster_access, clean_email, clean_name, corrections, database, due, initialize, key, new_hire,
+    password_hash, password_matches, set_task, submission_checklist, submission_task,
 )
 from onboard_views import heading, panel, url
 
@@ -339,18 +340,35 @@ def document_flow(person, role, path, fields):
     if path == '/details':
         section = value(fields, 'section')
         intent = value(fields, 'intent')
-        if section not in FORM_FIELDS or intent not in {'next', 'draft', 'submit'}:
+        valid_intents = {'upload'} if section == 'Income tax declaration' else {'upload', 'draft', 'submit'} if section == 'Documents' else {'upload', 'draft', 'next'}
+        if section not in FORM_FIELDS or intent not in valid_intents:
             raise AppError('Open the section again and retry.')
         for _, name in FORM_FIELDS[section]:
-            person['forms'][name] = person['name'] if name == 'name' else value(fields, name, 500)
-        if section == 'Documents':
-            content = upload_file(fields)
-            if content:
-                add_upload(person, content, 'Onboarding document')
-            if intent == 'submit':
-                person['forms_submitted'] = True
-                set_task(person, 'forms', not any(item['kind'] == 'Onboarding document' for item in corrections(person)))
-        elif intent == 'next':
+            if name not in fields:
+                continue
+            saved = person['name'] if name == 'name' else value(fields, name, 500)
+            if name == 'visa_applicability' and saved != 'Not applicable':
+                raise AppError('Upload your work permit or visa, or mark it not applicable.')
+            if name == 'reference_email' and saved:
+                saved = address({'email': saved})
+            person['forms'][name] = saved
+        kind = SUBMISSION_FILES.get(section)
+        content = upload_file(fields, required=intent == 'upload')
+        if content and section == 'Documents':
+            person['forms']['visa_applicability'] = 'Required'
+        if content and not any(file['kind'] == kind and file['name'] == content['name'] and file['data'] == content['data']
+                               for file in person['documents']):
+            add_upload(person, content, kind)
+        if intent == 'upload':
+            return url('/details', section=section), f'{kind} uploaded.'
+        if intent == 'submit':
+            outstanding = any(status in {'Missing', 'Needs resubmission'} for _, _, status in submission_checklist(person))
+            if outstanding or any(submission_task(item['kind']) == 'forms' for item in corrections(person)):
+                return url('/details', section='Documents'), 'Draft saved. Complete the outstanding checklist items before you submit.'
+            person['forms_submitted'] = True
+            set_task(person, 'forms')
+            activity(person, 'Onboarding details submitted', person['name'])
+        if intent == 'next':
             sections = list(FORM_FIELDS)
             section = sections[sections.index(section) + 1]
         return url('/details', section=section), 'Details submitted for review.' if intent == 'submit' else 'Details saved.'
@@ -363,6 +381,7 @@ def document_flow(person, role, path, fields):
         activity(person, 'Document reviewed', ROLES[role], file['name'], file['id'])
         return location, 'Document marked reviewed.'
     signed_offer = file['kind'] == 'Signed offer'
+    task_id = submission_task(file['kind'])
     if path == '/document-correction':
         note = value(fields, 'note', required=True)
         if file['status'] == 'Needs resubmission':
@@ -370,21 +389,29 @@ def document_flow(person, role, path, fields):
         file.update(status='Needs resubmission', correction=note)
         if signed_offer:
             person['offer'] = 'Issued'
-        set_task(person, 'offer' if signed_offer else 'forms', False)
+        if task_id == 'benefits':
+            file['restore_task'] = any(task['id'] == task_id and task['done'] for task in person['tasks'])
+        set_task(person, task_id, False)
         person['messages'].append(dict(author='HR Onboarding', text=f'{file["name"]}: {note}'))
         activity(person, 'Document correction requested', ROLES[role], f'{file["name"]}: {note}', file['id'])
         return location, 'Correction request sent.'
     if file['status'] != 'Needs resubmission':
         raise AppError('This document no longer needs a replacement.')
     file.update(upload_file(fields, required=True, signed_offer=signed_offer), status='Resubmitted')
-    remaining = any(item['kind'] == file['kind'] for item in corrections(person))
+    remaining = any(submission_task(item['kind']) == task_id for item in corrections(person))
     if signed_offer and not remaining:
         person['offer'] = 'Returned'
         set_task(person, 'offer')
-    if not signed_offer and not remaining and person['forms_submitted']:
+    if task_id == 'forms' and not remaining and person['forms_submitted']:
         set_task(person, 'forms')
+    if task_id == 'benefits' and not remaining:
+        files = [item for item in person['documents'] if submission_task(item['kind']) == 'benefits']
+        restore = [item.pop('restore_task', False) for item in files]
+        if any(restore):
+            set_task(person, task_id)
     activity(person, f'{file["kind"]} resubmitted', person['name'], file['name'], file['id'])
-    return ('/offer' if signed_offer else url('/details', section='Documents')), 'Replacement sent for review.'
+    section = next((name for name, kind in SUBMISSION_FILES.items() if kind == file['kind']), 'Documents')
+    return ('/offer' if signed_offer else url('/details', section=section)), 'Replacement sent for review.'
 
 
 def template_flow(state, path, fields):
@@ -585,7 +612,7 @@ def get_page(view):
         '/queue': ('Team task queue', view.team_queue), '/batch-import': ('Import Excel', view.intake),
         '/batch-task': ('Assign batch task', view.batch_task),
         '/candidate': ('Joiner record', view.candidate), '/documents': ('Document review', view.documents),
-        '/home': ('My onboarding', view.employee_home), '/offer': ('Offer letter', view.offer_page), '/details': ('My details', view.details),
+        '/home': ('My onboarding', view.employee_home), '/offer': ('Offer letter', view.offer_page), '/details': ('Forms & documents', view.details),
         '/feedback': ('Feedback', view.feedback), '/messages': ('Messages & requests', view.messages), '/assistant': ('AI assistant', view.assistant),
         '/templates': ('Journey templates', view.templates), '/content': ('Forms & content', view.content),
     }
