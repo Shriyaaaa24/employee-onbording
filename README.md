@@ -18,6 +18,7 @@ The employer demo account can preview team roles such as IT or Project manager. 
 
 - **Access results** shows granted and rejected registrations for HR to view. A matching name and email grant access automatically. The candidate’s start date comes from the roster.
 - **Notifications** links to resubmitted documents and overdue tasks. The dashboard counts candidates with active onboarding. A candidate’s own ring measures completed employee tasks. The record also has **First day** and **Activity** tabs.
+- In **Messages & requests**, employers can send a message to **Everyone** in the candidate directory or select one employee. The **Everyone** view also groups requests across employees. Each employee can only see their own inbox and requests.
 - In **Document review**, HR can request a correction with a note. The employee opens **Needs resubmission** on their dashboard, offer page, or details page and uploads a replacement. HR can then review it from Notifications.
 
 ## Run a joining batch of 100

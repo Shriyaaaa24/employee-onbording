@@ -452,8 +452,30 @@ def platform_flow(state, path, fields):
     return '/admin', 'Employer application updated.'
 
 
+def send_message(state, session, fields):
+    if not state['communications']:
+        raise AppError('Messaging is paused for this workspace.')
+    role = session['role']
+    text = value(fields, 'text', required=True)
+    recipient = value(fields, 'id', 80, required=True) if role != 'joiner' else ''
+    if recipient == 'all':
+        people = state['hires'].values()
+        if not people:
+            raise AppError('Add joiners to the candidate directory before sending a message.')
+        message = dict(author=ROLES[role], text=text, broadcast=key(), recipient_count=len(people))
+        for person in people:
+            person['messages'].append(dict(message))
+        count = len(people)
+        return '/messages', f'Message sent to {count} {"employee" if count == 1 else "employees"}.'
+    person = find_person(state, session, recipient)
+    person['messages'].append(dict(author=person['name'] if role == 'joiner' else ROLES[role], text=text))
+    return ('/messages' if role == 'joiner' else url('/messages', id=person['id'])), 'Message sent.'
+
+
 def person_flow(state, session, path, fields):
     role = session['role']
+    if path == '/messages':
+        return send_message(state, session, fields)
     person = find_person(state, session, value(fields, 'id'))
     person_id = person['id']
     actor = person['name'] if role == 'joiner' else ROLES[role]
@@ -498,11 +520,6 @@ def person_flow(state, session, path, fields):
         set_task(person, f'{track.lower()}-feedback')
         activity(person, f'{track} feedback submitted', actor)
         return url('/feedback', track=track), 'Feedback saved.'
-    if path == '/messages':
-        if not state['communications']:
-            raise AppError('Messaging is paused for this workspace.')
-        person['messages'].append(dict(author=actor, text=value(fields, 'text', required=True)))
-        return url('/messages', id=person_id), 'Message sent.'
     if path == '/request':
         person['requests'].append(dict(id=key(), title=value(fields, 'title', 100, True), detail=value(fields, 'detail', required=True), status='Open'))
         return '/messages', 'Request sent.'
@@ -512,7 +529,7 @@ def person_flow(state, session, path, fields):
         if not request:
             raise AppError('This request could not be found.', '404 Not Found')
         request['status'] = 'Resolved'
-        return url('/messages', id=person_id), 'Request resolved.'
+        return ('/messages' if value(fields, 'view') == 'all' else url('/messages', id=person_id)), 'Request resolved.'
     if path == '/verification':
         person['verification'] = 'Requested' if person['verification'] == 'Not requested' else 'Reviewed'
         return url('/documents', id=person_id), 'Local verification status updated.'

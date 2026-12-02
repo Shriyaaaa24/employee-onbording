@@ -43,9 +43,9 @@ def hidden(name, value):
     return f'<input type="hidden" name="{name}" value="{e(value)}">'
 
 
-def select(label, name, choices, value=''):
+def select(label, name, choices, value='', attrs=''):
     options = ''.join(f'<option value="{e(key)}" {"selected" if key == value else ""}>{e(text)}</option>' for key, text in choices)
-    return f'<label class="field">{e(label)}<select name="{name}" aria-label="{e(label)}">{options}</select></label>'
+    return f'<label class="field">{e(label)}<select name="{name}" aria-label="{e(label)}" {attrs}>{options}</select></label>'
 
 
 def area(label, name, value='', required=False):
@@ -401,18 +401,56 @@ class Views:
         return heading('Onboarding feedback', 'Share company and project feedback at week 12.') + f'<div class="columns">{panel("Feedback survey", survey)}{panel("Upcoming milestones", milestones)}</div>'
 
     def messages(self):
-        person = self.person()
-        messages = ''.join(f'<div class="message"><strong>{e(item["author"])}</strong><p>{e(item["text"])}</p></div>' for item in person['messages'])
-        chat = '<div class="conversation">' + (messages or empty('No messages yet.')) + '</div>'
-        if self.state['communications']:
-            chat += self.form('/messages', hidden('id', person['id']) + area('Message', 'text', required=True), 'Send message')
+        employer = self.role != 'joiner'
+        people = sorted(self.state['hires'].values(), key=lambda person: (person['name'].casefold(), person['email'])) if employer else []
+        employee_id = self.query.get('id', 'all')
+        person = self.state['hires'].get(employee_id) if employer else self.person()
+        everyone = person is None
+        audience = person['id'] if person else 'all'
+        choices = [('all', 'Everyone')] + [(item['id'], f'{item["name"]} ({item["email"]})') for item in people]
+
+        if everyone:
+            by_broadcast = {item['broadcast']: item for employee in people for item in employee['messages'] if item.get('broadcast')}
+            messages = list(by_broadcast.values())
         else:
-            chat += empty('Messaging is paused for this workspace.')
-        requests = [f'<div><strong>{e(item["title"])}</strong><p>{e(item["detail"])}</p></div>{chip(item["status"])}'
-                    + (self.action('/request-resolved', 'Resolve', id=person['id'], request=item['id']) if self.role != 'joiner' and item['status'] == 'Open' else '')
-                    for item in person['requests']]
+            messages = person['messages']
+        conversation = ''.join(self.message_card(item, employer and everyone) for item in messages)
+        chat = '<div class="conversation">' + (conversation or empty('No messages to everyone yet.' if everyone else 'No messages yet.')) + '</div>'
+        if self.state['communications']:
+            recipient = select('Send to', 'id', [('', 'Choose a recipient'), *choices], '' if everyone else audience, 'required') if employer else ''
+            compose = self.form('/messages', recipient + area('Message', 'text', required=True), 'Send message')
+        else:
+            compose = empty('Messaging is paused for this workspace.')
+
+        scope = ''
+        if employer:
+            selector = (f'<form class="picker-form" action="/messages">{select("View messages and requests for", "id", choices, audience)}'
+                        '<button class="button secondary">View</button></form>')
+            scope = panel('Employee view', selector, 'message-scope')
+        requests = self.message_requests(people if everyone else [person], everyone)
+        threads = panel('Messages to everyone' if everyone else f'Conversation with {person["name"]}' if employer else 'Conversation', chat)
+        composer = panel('Send a message', compose)
+        return (heading('Messages & requests', 'Message everyone or an individual employee, and review their requests.' if employer else 'Keep in touch with your onboarding team.')
+                + scope + f'<div class="columns"><div class="stack">{composer}{threads}</div>{requests}</div>')
+
+    def message_card(self, item, overview):
+        badge = chip('Everyone') if item.get('broadcast') else ''
+        count = f'<small>Sent to {item["recipient_count"]} employees</small>' if overview else ''
+        return f'<div class="message"><div class="row-actions"><strong>{e(item["author"])}</strong>{badge}</div>{count}<p>{e(item["text"])}</p></div>'
+
+    def message_requests(self, people, everyone):
+        entries = [(person, item) for person in people for item in person['requests']]
+        entries.sort(key=lambda pair: pair[1]['status'] != 'Open')
+        rows = []
+        for person, item in entries:
+            author = f'<small>{e(person["name"])}</small>' if everyone else ''
+            content = f'<div><strong>{e(item["title"])}</strong>{author}<p>{e(item["detail"])}</p></div>'
+            actions = link('Open conversation', url('/messages', id=person['id'])) if everyone else ''
+            if self.role != 'joiner' and item['status'] == 'Open':
+                actions += self.action('/request-resolved', 'Resolve', id=person['id'], request=item['id'], view='all' if everyone else '')
+            rows.append(content + chip(item['status']) + (f'<div class="row-actions">{actions}</div>' if actions else ''))
         action = link('New request', '/request') if self.role == 'joiner' else ''
-        return heading('Messages & requests', f'Onboarding conversation for {person["name"]}.') + f'<div class="columns">{panel("Conversation", chat)}{panel("Requests", (lines(requests) if requests else empty("No requests yet.")) + action)}</div>'
+        return panel('Requests from everyone' if everyone else 'Requests', (lines(rows) if rows else empty('No requests yet.')) + action, 'message-requests')
 
     def document_editor(self, path, person, file):
         if path == '/resubmit':
