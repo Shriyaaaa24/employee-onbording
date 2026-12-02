@@ -16,6 +16,7 @@ from urllib.parse import parse_qsl, urlsplit
 from wsgiref.simple_server import WSGIServer, make_server
 
 from batch_views import BatchViews
+from onboard_assistant import HISTORY_LIMIT, answer as assistant_answer, history as assistant_history
 from onboard_batch import HEADERS, MAX_WORKBOOK, IntakeError, csv_bytes, read_intake
 from onboard_model import (
     DEMO_ACCOUNTS, FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, activity, check_roster_access, clean_email, clean_name, corrections,
@@ -33,7 +34,7 @@ HR = {'/permissions', '/review-access', '/download-submitted-offer',
       '/templates', '/template-step', '/publish-template', '/content', '/content-edit'} | HR_BATCH
 ADMIN = {'/admin', '/settings', '/employer-approve', '/employer-changes', '/site-status', '/messaging-status', '/support-resolved'}
 TEAM = set(ROLES) - {'admin', 'joiner'}
-SHARED = {'/messages': TEAM | {'joiner'}, '/request-resolved': TEAM, '/task-status': TEAM | {'joiner'},
+SHARED = {'/messages': TEAM | {'joiner'}, '/assistant': TEAM | {'joiner'}, '/request-resolved': TEAM, '/task-status': TEAM | {'joiner'},
           '/download': {'hr', 'joiner'}, '/issue-offer': {'hr', 'recruiter'},
           '/joining': {'hr', 'manager'}, '/help': set(ROLES), '/logout': set(ROLES)}
 MAX_UPLOAD = 750_000
@@ -585,7 +586,7 @@ def get_page(view):
         '/batch-task': ('Assign batch task', view.batch_task),
         '/candidate': ('Joiner record', view.candidate), '/documents': ('Document review', view.documents),
         '/home': ('My onboarding', view.employee_home), '/offer': ('Offer letter', view.offer_page), '/details': ('My details', view.details),
-        '/feedback': ('Feedback', view.feedback), '/messages': ('Messages & requests', view.messages),
+        '/feedback': ('Feedback', view.feedback), '/messages': ('Messages & requests', view.messages), '/assistant': ('AI assistant', view.assistant),
         '/templates': ('Journey templates', view.templates), '/content': ('Forms & content', view.content),
     }
     if path in simple:
@@ -644,6 +645,38 @@ class Onboard:
         signature = hmac.digest(self.secret, payload.encode(), 'sha256').hex()
         return f'onboard={payload}.{signature}; Path=/; HttpOnly; SameSite=Lax'
 
+    def authorize(self, state, session, path, method):
+        role = session.get('role')
+        if role == 'joiner':
+            request = state['access'].get(session.get('request_id'))
+            if (not request or request['status'] != 'Approved' or request.get('hire_id') != session.get('hire_id')
+                    or session.get('hire_id') not in state['hires']):
+                set_session(session)
+                role = None
+        if not role_allowed(path, role):
+            if path in PUBLIC or role is None and method != 'POST':
+                raise AppRedirect(role_home(role))
+            raise AppError('This page is unavailable to your role.', '403 Forbidden')
+
+    def assistant_turn(self, session, fields):
+        action = value(fields, 'action', 12)
+        if action == 'clear':
+            with database(self.path, write=True) as state:
+                self.authorize(state, session, '/assistant', 'POST')
+                assistant_history(state, session, create=True).clear()
+            return '/assistant'
+        question = value(fields, 'question', 600, True)
+        with database(self.path) as state:
+            self.authorize(state, session, '/assistant', 'POST')
+        # Release the database before an optional network request.
+        reply = assistant_answer(state, session, question)
+        with database(self.path, write=True) as state:
+            self.authorize(state, session, '/assistant', 'POST')
+            transcript = assistant_history(state, session, create=True)
+            transcript.append(reply)
+            del transcript[:-HISTORY_LIMIT]
+        return '/assistant#latest'
+
     def __call__(self, environ, respond):
         path = environ.get('PATH_INFO', '/')
         method = environ.get('REQUEST_METHOD', 'GET')
@@ -663,17 +696,10 @@ class Onboard:
                 supplied = fields.get('csrf', '')
                 if not isinstance(supplied, str) or not hmac.compare_digest(supplied.encode(), session['csrf'].encode()):
                     raise AppError('Refresh the page and try again.', '403 Forbidden')
+                if path == '/assistant':
+                    raise AppRedirect(self.assistant_turn(session, fields))
             with database(self.path, write=method == 'POST') as state:
-                role = session.get('role')
-                if role == 'joiner':
-                    request = state['access'].get(session.get('request_id'))
-                    if not request or request['status'] != 'Approved' or request.get('hire_id') != session.get('hire_id'):
-                        set_session(session)
-                        role = None
-                if not role_allowed(path, role):
-                    if path in PUBLIC or role is None and method != 'POST':
-                        raise AppRedirect(role_home(role))
-                    raise AppError('This page is unavailable to your role.', '403 Forbidden')
+                self.authorize(state, session, path, method)
                 if method == 'POST':
                     location, message = mutate(state, session, path, fields)
                     if message:

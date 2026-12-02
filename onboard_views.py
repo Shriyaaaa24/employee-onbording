@@ -4,16 +4,17 @@ from datetime import datetime
 from html import escape
 from urllib.parse import urlencode
 
+from onboard_assistant import SUGGESTIONS, gateway_configured, history as assistant_history
 from onboard_model import (
     FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, access_for, corrections, date_label, progress,
 )
 
 EMPLOYEE_NAV = [('/home', 'My onboarding', '⌂'), ('/offer', 'Offer letter', '▱'), ('/details', 'My details', '▤'),
                 ('/ready', 'Getting ready', '▦'), ('/company', 'Company onboarding', '▥'), ('/project', 'Project onboarding', '◇'),
-                ('/messages', 'Messages & requests', '☏'), ('/feedback', 'Feedback', '☆')]
+                ('/messages', 'Messages & requests', '☏'), ('/assistant', 'AI assistant', '✦'), ('/feedback', 'Feedback', '☆')]
 EMPLOYER_NAV = [('/employer', 'Employer dashboard', '⌂'), ('/batches', 'Joining batches', '▦'), ('/candidates', 'Candidate directory', '♧'),
                 ('/permissions', 'Access results', '◈'), ('/queue', 'Team task queue', '✓'), ('/candidate', 'Joiner record', '♧'),
-                ('/documents', 'Document review', '▤'), ('/messages', 'Messages & requests', '☏'),
+                ('/documents', 'Document review', '▤'), ('/messages', 'Messages & requests', '☏'), ('/assistant', 'AI assistant', '✦'),
                 ('/templates', 'Journey templates', '▦'), ('/content', 'Forms & content', '▧')]
 ADMIN_NAV = [('/admin', 'Employer approvals', '▥'), ('/settings', 'Settings & support', '⚙')]
 
@@ -128,13 +129,14 @@ class Views:
             if self.session.get('kind') == 'employer' and self.role != 'admin':
                 choices = [(role, name) for role, name in ROLES.items() if role not in {'admin', 'joiner'}]
                 role_form = self.form('/role', select('Preview employer role', 'role', choices, self.role), 'Switch role', 'secondary')
+            assistant_shortcut = link('Ask AI', '/assistant') if self.path in {'/employer', '/home'} else ''
             sidebar = (f'<a class="brand" href="{nav[0][0]}">{logo()}</a><div class="workspace"><div><strong>'
                        f'{"Platform workspace" if self.role == "admin" else "Cedar Works"}</strong><small>{e(identity)}</small></div></div>'
                        f'<nav aria-label="Main navigation">{nav_html}</nav><div class="sidebar-footer"><a class="nav-link" href="/help">Help &amp; support</a>'
                        f'{self.action("/logout", "Sign out")}</div>')
             layout = (f'<div class="layout"><aside class="sidebar" id="sidebar">{sidebar}</aside>'
                       f'<div class="workspace-content"><header class="topbar"><div class="topbar-start"><a href="#sidebar" class="mobile-menu">Menu</a>'
-                      f'<span>{e(title)}</span></div><div class="account">{role_form}<span class="avatar" aria-hidden="true">'
+                      f'<span>{e(title)}</span></div><div class="account">{assistant_shortcut}{role_form}<span class="avatar" aria-hidden="true">'
                       f'{e("".join(part[0] for part in identity.split()[:2]))}</span></div></header><main id="main">{feedback}{body}</main></div></div>')
         return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
                 f'<title>{e(title)} · Onboard</title><link rel="stylesheet" href="/styles.css"></head><body>'
@@ -432,6 +434,27 @@ class Views:
         composer = panel('Send a message', compose)
         return (heading('Messages & requests', 'Message everyone or an individual employee, and review their requests.' if employer else 'Keep in touch with your onboarding team.')
                 + scope + f'<div class="columns"><div class="stack">{composer}{threads}</div>{requests}</div>')
+
+    def assistant(self):
+        transcript = assistant_history(self.state, self.session)
+        description = ('Ask about your next task, start date, or how to replace a document.' if self.role == 'joiner'
+                       else 'Ask about employee onboarding, joining batches, and team tasks.')
+        suggestions = SUGGESTIONS.get(self.role, SUGGESTIONS['team'])
+        prompts = '<div class="row-actions assistant-prompts">' + ''.join(self.action('/assistant', prompt, question=prompt) for prompt in suggestions) + '</div>'
+        turns = []
+        for index, turn in enumerate(transcript):
+            links = ''.join(link(label, path) for label, path in turn['links'])
+            turns.append(f'<article class="assistant-turn" {"id=latest" if index == len(transcript) - 1 else ""}>'
+                         f'<div class="assistant-question"><strong>You</strong><p>{e(turn["question"])}</p></div>'
+                         f'<div class="assistant-reply"><div class="row-actions"><strong>Onboard</strong>{chip(turn["source"])}</div>'
+                         f'<p>{e(turn["answer"])}</p>{f"<div class=row-actions>{links}</div>" if links else ""}</div></article>')
+        mode = 'AI model configured' if gateway_configured() else 'Onboard guide mode'
+        mode_hint = ('General questions may go to the AI provider. Onboard answers from employee records stay local.' if gateway_configured()
+                     else 'Ask about your onboarding or use a suggested question below.')
+        reset = self.action('/assistant', 'Clear chat', action='clear') if transcript else ''
+        compose = self.form('/assistant', '<label class="field">Your question<textarea name="question" rows="3" maxlength="600" required></textarea></label>', 'Send question')
+        content = f'<div class="assistant-toolbar">{chip(mode)}{reset}</div><p class="muted">{mode_hint}</p>{prompts}{"".join(turns)}{compose}'
+        return heading('AI assistant', description) + panel('Onboard chat', content, 'assistant-panel')
 
     def message_card(self, item, overview):
         badge = chip('Everyone') if item.get('broadcast') else ''
