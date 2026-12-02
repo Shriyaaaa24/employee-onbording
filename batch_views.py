@@ -72,10 +72,7 @@ class BatchViews(Views):
         notices = ('<section class="notifications-popover" id="notifications" popover role="dialog" aria-labelledby="notification-title">'
                    '<div class="dialog-heading"><h2 id="notification-title">Notifications</h2><button class="button secondary" autofocus '
                    f'popovertarget="notifications" popovertargetaction="hide">Close</button></div>{notices}</section>')
-        action = f'<div class="row-actions"><button class="button secondary" popovertarget="notifications">Notifications ({sum(count for count, _, _ in groups)})</button>'
-        if self.role in {'hr', 'recruiter'}:
-            action += link('Invite joiner', '/invite', 'primary')
-        action += '</div>'
+        action = f'<button class="button secondary" popovertarget="notifications">Notifications ({sum(count for count, _, _ in groups)})</button>'
         stat_rows = [('Awaiting approval', len(pending)), ('Completed', counts['Completed']), ('Not started', counts['Not started'])]
         stats = '<dl class="dashboard-stats">' + ''.join(f'<div><dt>{label}</dt><dd>{count}</dd></div>' for label, count in stat_rows) + '</dl>'
         overview = f'<div class="onboarding-overview">{ring(counts["Ongoing"], len(people), "ongoing", True)}{stats}</div>'

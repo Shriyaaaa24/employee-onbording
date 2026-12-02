@@ -35,7 +35,7 @@ HR = {'/permissions', '/review-access', '/confirm-offer', '/download-submitted-o
 ADMIN = {'/admin', '/settings', '/employer-approve', '/employer-changes', '/site-status', '/messaging-status', '/support-resolved'}
 TEAM = set(ROLES) - {'admin', 'joiner'}
 SHARED = {'/messages': TEAM | {'joiner'}, '/request-resolved': TEAM, '/task-status': TEAM | {'joiner'},
-          '/download': {'hr', 'joiner'}, '/invite': {'hr', 'recruiter'}, '/issue-offer': {'hr', 'recruiter'},
+          '/download': {'hr', 'joiner'}, '/issue-offer': {'hr', 'recruiter'},
           '/joining': {'hr', 'manager'}, '/help': set(ROLES), '/logout': set(ROLES)}
 MAX_UPLOAD = 750_000
 ATTACHMENTS = {'.pdf', '.png', '.jpg', '.jpeg', '.doc', '.docx'}
@@ -619,7 +619,7 @@ def person_flow(state, session, path, fields):
 PERSON_POST = {'/offer', '/details', '/resubmit', '/document-correction', '/document-reviewed', '/issue-offer', '/onboarding-status',
                '/joining', '/task-status', '/feedback', '/messages', '/request', '/request-resolved', '/verification'}
 POST_ROUTES = PUBLIC - {'/', '/pending'} | PERSON_POST | {'/approve-access', '/decline-access', '/confirm-offer', '/access-correction',
-    '/role', '/logout', '/invite', '/help', '/template-step', '/publish-template', '/content-edit', '/employer-approve', '/employer-changes',
+    '/role', '/logout', '/help', '/template-step', '/publish-template', '/content-edit', '/employer-approve', '/employer-changes',
     '/site-status', '/messaging-status', '/support-resolved', '/batch-import', '/batch-commit', '/bulk-prepare', '/bulk-approve', '/batch-task'}
 
 
@@ -648,14 +648,6 @@ def mutate(state, session, path, fields):
             raise AppError('Choose an employer team role.')
         session['role'] = new_role
         return '/employer', ''
-    if path == '/invite':
-        email = address(fields)
-        if any(person['email'] == email for person in state['hires'].values()):
-            raise AppError('A joiner record already exists for this email.')
-        person = new_hire(clean_name(value(fields, 'name', 100, True)), email, start_date(fields), state['published_template'])
-        state['hires'][person['id']] = person
-        activity(person, 'Joiner record created', ROLES[role])
-        return url('/candidate', id=person['id']), 'Joiner record created.'
     person = find_person(state, session)
     state['support'].append(dict(id=key(), title=value(fields, 'title', 100, True), detail=value(fields, 'detail', required=True),
                                  status='Open', **{'from': person['name'] if role == 'joiner' else ROLES[role]}))
@@ -691,7 +683,7 @@ def get_page(view):
         return 'Bulk access approval', view.bulk_review(session_review(view.state, view.session, 'bulk_reviews'))
     if path in {'/ready', '/company', '/project'}:
         return view.track({'/ready': 'Before joining', '/company': 'Company', '/project': 'Project'}[path])
-    if path in {'/invite', '/joining', '/request', '/help'}:
+    if path in {'/joining', '/request', '/help'}:
         return view.simple_editor(path)
     if path in {'/template-step', '/content-edit'}:
         return view.template_editor(path)

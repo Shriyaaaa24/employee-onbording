@@ -17,7 +17,7 @@ The employer demo account can preview team roles such as IT or Project manager. 
 
 ## Employer dashboard and corrections
 
-- **Permissions** shows **Approve access** beside a matching pending request. The employee enters their offer details and attaches a sample offer letter if there is no issued record. HR can download and confirm that submission or request a correction. The employee updates the same request before resubmitting it.
+- **Permissions** shows **Approve access** beside a matching pending request. Individual onboarding starts with the employee’s access request. The employee enters their offer details and attaches a sample offer letter if there is no issued record. HR can download and confirm that submission or request a correction. The employee updates the same request before resubmitting it.
 - **Notifications** links to pending access requests, resubmitted documents, and overdue tasks. The dashboard counts candidates with active onboarding. A candidate’s own ring measures completed employee tasks. The record also has **First day** and **Activity** tabs.
 - In **Document review**, HR can request a correction with a note. The employee opens **Needs resubmission** on their dashboard, offer page, or details page and uploads a replacement. HR can then review it from Notifications.
 

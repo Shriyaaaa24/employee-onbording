@@ -471,11 +471,7 @@ class Views:
 
     def simple_editor(self, path):
         person = self.person()
-        back = '/employer'
-        if path == '/invite':
-            title, action = 'Invite a new joiner', 'Create joiner record'
-            fields = field('Full name', 'name', attrs='required maxlength="100"') + field('Email', 'email', kind='email', attrs='required') + field('Start date', 'start', kind='date', attrs='required')
-        elif path == '/joining':
+        if path == '/joining':
             title, action = 'Edit joining details', 'Save details'
             back = url('/candidate', id=person['id'])
             fields = hidden('id', person['id'])
