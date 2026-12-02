@@ -10,7 +10,7 @@ import re
 from xml.etree import ElementTree as XML
 from zipfile import BadZipFile, ZipFile
 
-from onboard_model import clean_email, clean_name, due, offer_for, progress, same_name
+from onboard_model import clean_email, clean_name, due, offer_for, offer_mismatches, progress
 
 HEADERS = ('Full name', 'Email', 'Start date', 'Team', 'Location')
 ALIASES = {
@@ -186,7 +186,7 @@ def offer_group(state, request):
     offer = offer_for(state, request)
     if not offer:
         return 'Offer missing'
-    return 'Offer matches' if same_name(offer['name'], request['name']) else 'Mismatch'
+    return 'Mismatch' if offer_mismatches(offer, request) else 'Offer matches'
 
 
 def candidate_filters(state, query):

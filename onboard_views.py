@@ -5,7 +5,7 @@ from html import escape
 from urllib.parse import urlencode
 
 from onboard_model import (
-    FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, access_for, corrections, date_label, offer_for, progress, same_name,
+    FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, access_for, corrections, date_label, offer_for, offer_mismatches, progress,
 )
 
 EMPLOYEE_NAV = [('/home', 'My onboarding', '⌂'), ('/offer', 'Offer letter', '▱'), ('/details', 'My details', '▤'),
@@ -117,7 +117,7 @@ class Views:
             nav = EMPLOYEE_NAV if self.role == 'joiner' else ADMIN_NAV if self.role == 'admin' else EMPLOYER_NAV
             if self.role not in {'hr', 'joiner', 'admin'}:
                 nav = [item for item in nav if item[0] not in {'/permissions', '/documents', '/templates', '/content'}]
-            selected = {'/review-access': '/permissions', '/verify-offer': '/permissions', '/access-correction': '/permissions',
+            selected = {'/review-access': '/permissions', '/access-correction': '/permissions',
                         '/bulk-review': '/permissions', '/batch-import': '/batches', '/batch-review': '/batches', '/batch-task': '/batches',
                         '/resubmit': '/details', '/document-correction': '/documents'}.get(self.path, self.path)
             person = self.person()
@@ -170,14 +170,20 @@ class Views:
         if path in {'/signup', '/fix-access'}:
             fixing = path == '/fix-access'
             title = 'Update your access request' if fixing else 'Request employee access'
+            sample = self.state['hires']['avery']
             hint = (f'<div class="correction-note"><strong>Correction needed</strong><p>{e(request.get("correction"))}</p></div>' if fixing
-                    else '<p class="sample-hint"><strong>Demo offer:</strong> Avery Rao · avery@example.com</p>')
+                    else f'<p class="sample-hint"><strong>Demo offer:</strong> {e(sample["name"])} · {e(sample["email"])} · Starts {e(date_label(sample["start"]))}</p>')
             fields = field('Full name as shown on your offer letter', 'name', request.get('name', '') if fixing else '', attrs='required maxlength="100" autocomplete="name"')
-            fields += field('Email address', 'email', request.get('email', '') if fixing else '', 'email', 'required maxlength="254" autocomplete="username"')
+            fields += field('Email on your offer', 'email', request.get('email', '') if fixing else '', 'email', 'required maxlength="254" autocomplete="username"')
+            fields += field('Start date on your offer', 'start', request.get('start', '') if fixing else '', 'date', 'required')
+            fields += field('Offer letter attachment', 'file', kind='file', attrs='accept=".pdf,.doc,.docx" aria-describedby="offer-upload-help"')
+            previous_offer = request.get('submitted_offer') if fixing else None
+            tip = f'Existing attachment: {previous_offer["name"]}. Upload a file only if you need to replace it.' if previous_offer else 'Attach a PDF or Word copy if your employer has not added your offer to Onboard. Use a sample file under 750 KB in this demo.'
+            fields += f'<small id="offer-upload-help">{e(tip)}</small>'
             if not fixing:
                 fields += field('Create password', 'password', kind='password', attrs='required minlength="8" maxlength="128" autocomplete="new-password"')
                 fields += '<small>Use a sample password with at least eight characters.</small>'
-            return title, heading(title, 'Enter the name and email from your offer letter.') + hint + self.form(path, fields, 'Resubmit request' if fixing else 'Submit for approval') + back
+            return title, heading(title, 'Enter the name, email, and start date from your offer letter.') + hint + self.form(path, fields, 'Resubmit request' if fixing else 'Submit for approval', upload=True) + back
         if path == '/pending':
             status = request.get('status', 'Pending')
             title, note, action = {
@@ -188,7 +194,9 @@ class Views:
             }[status]
             if status == 'Pending':
                 action = link('Refresh status', '/pending', 'primary') + action
-            summary = facts([('Full name', request.get('name')), ('Email', request.get('email'))])
+            summary = facts([('Full name', request.get('name')), ('Email', request.get('email')),
+                             ('Start date', date_label(request['start']) if request.get('start') else 'Not provided'),
+                             ('Offer letter', (request.get('submitted_offer') or {}).get('name', 'No attachment'))])
             return title, heading(title, note) + chip('Pending approval' if status == 'Pending' else status) + f'<div class="access-summary">{summary}</div><div class="actions">{action}</div>' + back
         title = 'Employer application'
         fields = field('Company name', 'name', attrs='required maxlength="100"') + field('Work domain', 'domain', attrs='required maxlength="100"') + field('Hiring contact email', 'email', kind='email', attrs='required')
@@ -199,38 +207,42 @@ class Views:
             return request['status'], ''
         offer = offer_for(self.state, request)
         if not offer:
-            return 'Offer needed', link('Verify offer', url('/verify-offer', id=request['id']), 'primary')
-        if not same_name(request['name'], offer['name']):
-            return 'Name mismatch', link('Request correction', url('/access-correction', id=request['id']), 'primary')
+            return ('Offer attached' if request.get('submitted_offer') else 'Offer needed'), ''
+        if offer_mismatches(offer, request):
+            return 'Offer details differ', link('Request correction', url('/access-correction', id=request['id']), 'primary')
         return 'Pending approval', self.action('/approve-access', 'Approve access', 'primary', id=request['id'])
 
     def access_review(self, request):
         offer = offer_for(self.state, request) or {}
         request_id = request['id']
         label, primary = self.permission_action(request)
+        file = request.get('submitted_offer')
         other = ''
         if request['status'] == 'Pending':
-            other = ((link('Request correction', url('/access-correction', id=request_id)) if label != 'Name mismatch' else '')
+            if not offer and file and request.get('start'):
+                primary = self.action('/confirm-offer', 'Confirm submitted offer', 'primary', id=request_id)
+            other = ((link('Request correction', url('/access-correction', id=request_id)) if label != 'Offer details differ' else '')
                      + self.action('/decline-access', 'Decline request', id=request_id))
         details = facts([('Submitted name', request['name']), ('Name on offer letter', offer.get('name', 'No issued offer found')),
-                         ('Submitted email', request['email']), ('Email on offer', offer.get('email', '—'))])
+                         ('Submitted email', request['email']), ('Email on issued offer', offer.get('email', '—')),
+                         ('Submitted start date', date_label(request['start']) if request.get('start') else 'Not provided'),
+                         ('Start date on issued offer', date_label(offer['start']) if offer else '—')])
+        if file:
+            details += f'<div class="actions">{link("Download submitted offer", url("/download-submitted-offer", id=request_id))}<small>{e(file["name"])}</small></div>'
         note = f'<p class="correction-note">{e(request["correction"])}</p>' if request.get('correction') else ''
-        descriptions = {'Offer needed': 'Verify the issued offer or request an email correction.', 'Name mismatch': 'The submitted name differs from the offer letter.',
-                        'Pending approval': 'The name and email match an issued offer.'}
+        differences = ' and '.join(offer_mismatches(offer, request)) if offer else ''
+        descriptions = {'Offer needed': 'Ask the employee to attach their offer letter or correct their offer email.',
+                        'Offer attached': 'Review the attachment against your hiring records before confirming the employee’s offer.',
+                        'Offer details differ': f'The submitted {differences} differ from the issued offer.',
+                        'Pending approval': 'The submitted details match an issued offer.'}
         decision = chip(label) + f'<p class="decision-detail">{e(descriptions.get(label, ""))}</p>{note}<div class="actions">{primary}{other}</div>'
         return heading('Review access request', 'Compare the signup information with the offer.', link('Back to permissions', '/permissions')) + f'<div class="columns">{panel("Request details", details)}{panel("Access decision", decision)}</div>'
 
-    def access_editor(self, path, request):
-        if path == '/verify-offer':
-            title = 'Verify offer'
-            fields = field('Name on offer letter', 'name', attrs='required maxlength="100"') + field('Email on offer', 'email', kind='email', attrs='required') + field('Start date', 'start', kind='date', attrs='required')
-            label = 'Save offer details'
-            detail = f'Confirm the issued offer for {request["name"]} before approving access.'
-        else:
-            title, label = 'Request access correction', 'Send correction request'
-            fields = area('Message to candidate', 'note', required=True)
-            detail = f'Tell {request["name"]} which signup details to correct.'
-        return title, heading(title, detail, link('Back to request', url('/review-access', id=request['id']))) + panel('Request details', self.form(path, hidden('id', request['id']) + fields, label))
+    def access_editor(self, request):
+        title = 'Request access correction'
+        detail = f'Tell {request["name"]} which offer details to correct.'
+        fields = hidden('id', request['id']) + area('Message to candidate', 'note', required=True)
+        return title, heading(title, detail, link('Back to request', url('/review-access', id=request['id']))) + panel('Request details', self.form('/access-correction', fields, 'Send correction request'))
 
     def candidate_card(self, name, chart, description, waiting, action):
         return (f'<article class="candidate-card">{chart}<div class="candidate-summary"><h3>{e(name)}</h3>'

@@ -8,7 +8,7 @@ Use Python 3.12 or later. From this folder, run `py app.py` on Windows or `pytho
 
 ## Try a handoff
 
-1. On the welcome page, select **Request employee access** and use **Avery Rao** and **avery@example.com**. Create a sample password with at least eight characters. Wait for the **Pending approval** confirmation.
+1. On the welcome page, select **Request employee access**. Enter **Avery Rao**, **avery@example.com**, and the sample start date shown on the page. Create a sample password with at least eight characters. Wait for the **Pending approval** confirmation.
 2. Go back to the login options and sign in as the employer with **hr@cedar.example** and **OnboardDemo!24**. You can use a different browser profile for the employer if you want to keep both sessions open.
 3. Open **Permissions**, review Avery’s request against the sample offer, and click **Approve access**. Use **Sign out** to return to the welcome page.
 4. Sign in as Avery using the email and password you entered in step 1. Add your details, save a draft, or submit the completed sections. You can also open the onboarding checklist or offer letter from the workspace.
@@ -17,7 +17,7 @@ The employer demo account can preview team roles such as IT or Project manager. 
 
 ## Employer dashboard and corrections
 
-- **Permissions** shows **Approve access** beside a matching pending request. If there is no issued offer, choose **Verify offer** and enter the offer details. If the signup details differ, use **Request correction**. The employee signs in with their original credentials to update the same request and resubmit it.
+- **Permissions** shows **Approve access** beside a matching pending request. The employee enters their offer details and attaches a sample offer letter if there is no issued record. HR can download and confirm that submission or request a correction. The employee updates the same request before resubmitting it.
 - **Notifications** links to pending access requests, resubmitted documents, and overdue tasks. The dashboard counts candidates with active onboarding. A candidate’s own ring measures completed employee tasks. The record also has **First day** and **Activity** tabs.
 - In **Document review**, HR can request a correction with a note. The employee opens **Needs resubmission** on their dashboard, offer page, or details page and uploads a replacement. HR can then review it from Notifications.
 
@@ -43,4 +43,4 @@ Restart the Python server after editing Python files. When sharing changes, use 
 
 This local demo stores requests, hashed employee passwords, details, and sample files in `.onboard/demo.sqlite3`. That directory is excluded from Git. Use fictional data, files, and passwords. Run `py app.py --port 8766 --database .onboard/another-demo.sqlite3` for a separate sample database. Data from the earlier browser-only demo is separate. The Python demo starts with fresh sample records.
 
-The demo matches a request to an issued offer by email and compares names after ignoring letter case and extra whitespace. Access approval and overall onboarding approval are separate decisions. The checklist includes final feedback in week 12.
+The demo locates an issued offer by email and checks the name and start date the employee submitted. Names are compared without letter case and extra whitespace. Access approval and overall onboarding approval are separate decisions. The checklist includes final feedback in week 12.

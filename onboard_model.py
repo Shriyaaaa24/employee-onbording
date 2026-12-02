@@ -137,6 +137,17 @@ def offer_for(state, request):
     return next((person for person in state['hires'].values() if person['email'] == request['email'] and person['offer'] != 'Not issued'), None)
 
 
+def offer_mismatches(offer, request):
+    differences = []
+    if not same_name(offer['name'], request['name']):
+        differences.append('name')
+    if offer['email'] != request['email']:
+        differences.append('email')
+    if request.get('start') and offer['start'] != request['start']:
+        differences.append('start date')
+    return differences
+
+
 def corrections(person):
     return [file for file in person['documents'] if file['status'] == 'Needs resubmission']
 
