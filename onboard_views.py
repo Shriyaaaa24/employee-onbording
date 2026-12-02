@@ -5,14 +5,14 @@ from html import escape
 from urllib.parse import urlencode
 
 from onboard_model import (
-    FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, access_for, corrections, date_label, offer_for, offer_mismatches, progress,
+    FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, access_for, corrections, date_label, progress,
 )
 
 EMPLOYEE_NAV = [('/home', 'My onboarding', '⌂'), ('/offer', 'Offer letter', '▱'), ('/details', 'My details', '▤'),
                 ('/ready', 'Getting ready', '▦'), ('/company', 'Company onboarding', '▥'), ('/project', 'Project onboarding', '◇'),
                 ('/messages', 'Messages & requests', '☏'), ('/feedback', 'Feedback', '☆')]
 EMPLOYER_NAV = [('/employer', 'Employer dashboard', '⌂'), ('/batches', 'Joining batches', '▦'), ('/candidates', 'Candidate directory', '♧'),
-                ('/permissions', 'Permissions', '◈'), ('/queue', 'Team task queue', '✓'), ('/candidate', 'Joiner record', '♧'),
+                ('/permissions', 'Access results', '◈'), ('/queue', 'Team task queue', '✓'), ('/candidate', 'Joiner record', '♧'),
                 ('/documents', 'Document review', '▤'), ('/messages', 'Messages & requests', '☏'),
                 ('/templates', 'Journey templates', '▦'), ('/content', 'Forms & content', '▧')]
 ADMIN_NAV = [('/admin', 'Employer approvals', '▥'), ('/settings', 'Settings & support', '⚙')]
@@ -31,7 +31,7 @@ def link(label, path, style='secondary'):
 
 
 def chip(label):
-    good = label in {'Approved', 'Ready', 'Completed', 'Complete', 'Reviewed', 'Returned', 'Submitted', 'Active', 'Published', 'Resolved'}
+    good = label in {'Approved', 'Access granted', 'Ready', 'Completed', 'Complete', 'Reviewed', 'Returned', 'Submitted', 'Active', 'Published', 'Resolved'}
     return f'<span class="chip {"good" if good else "waiting"}">{e(label)}</span>'
 
 
@@ -117,8 +117,7 @@ class Views:
             nav = EMPLOYEE_NAV if self.role == 'joiner' else ADMIN_NAV if self.role == 'admin' else EMPLOYER_NAV
             if self.role not in {'hr', 'joiner', 'admin'}:
                 nav = [item for item in nav if item[0] not in {'/permissions', '/documents', '/templates', '/content'}]
-            selected = {'/review-access': '/permissions', '/access-correction': '/permissions',
-                        '/bulk-review': '/permissions', '/batch-import': '/batches', '/batch-review': '/batches', '/batch-task': '/batches',
+            selected = {'/review-access': '/permissions', '/batch-import': '/batches', '/batch-review': '/batches', '/batch-task': '/batches',
                         '/resubmit': '/details', '/document-correction': '/documents'}.get(self.path, self.path)
             person = self.person()
             identity = person['name'] if self.role == 'joiner' else ROLES[self.role]
@@ -154,95 +153,51 @@ class Views:
         request = self.state['access'].get(self.session.get('request_id')) or {}
         back = '<div class="auth-links"><a class="auth-link" href="/">Back to login options</a></div>'
         roles = ('<div class="login-choices"><section class="login-choice"><span class="icon" aria-hidden="true">♧</span><h2>Employee</h2>'
-                 '<p>Request access or continue your onboarding.</p><a class="button primary" href="/employee-login">Employee sign in</a>'
-                 '<a class="auth-link" href="/signup">Request employee access</a></section><section class="login-choice"><span class="icon" aria-hidden="true">▥</span>'
-                 '<h2>Employer</h2><p>Review access requests and track onboarding.</p><a class="button primary" href="/employer-login">Employer sign in</a></section></div>')
+                 '<p>Register with your offer name and email or continue onboarding.</p><a class="button primary" href="/employee-login">Employee sign in</a>'
+                 '<a class="auth-link" href="/signup">Register as an employee</a></section><section class="login-choice"><span class="icon" aria-hidden="true">▥</span>'
+                 '<h2>Employer</h2><p>Import joining rosters and track onboarding.</p><a class="button primary" href="/employer-login">Employer sign in</a></section></div>')
         if path == '/':
             return 'Welcome to Onboard', heading('Welcome to Onboard', 'Choose how you want to access onboarding.') + roles
         if path in {'/employee-login', '/employer-login'}:
             employer = path == '/employer-login'
             title = 'Employer sign in' if employer else 'Employee sign in'
             sample = '<p class="sample-hint"><strong>Demo employer:</strong> hr@cedar.example<br><strong>Password:</strong> OnboardDemo!24</p>' if employer else ''
-            notice = chip('Approved') + ' ' if not employer and request.get('status') == 'Approved' else ''
+            notice = chip('Access granted') + ' ' if not employer and request.get('status') == 'Approved' else ''
             fields = field('Email address', 'email', request.get('email', '') if not employer else '', 'email', 'required autocomplete="username" maxlength="254"') + field('Password', 'password', kind='password', attrs='required autocomplete="current-password" maxlength="128"')
-            extra = f'<div class="auth-links"><a class="auth-link" href="{ "/employer-application" if employer else "/signup"}">{"Register an employer" if employer else "Request employee access"}</a></div>'
+            extra = f'<div class="auth-links"><a class="auth-link" href="{ "/employer-application" if employer else "/signup"}">{"Register an employer" if employer else "Register as an employee"}</a></div>'
             return title, heading(title) + notice + sample + self.form(path, fields, 'Sign in') + extra + back
-        if path in {'/signup', '/fix-access'}:
-            fixing = path == '/fix-access'
-            title = 'Update your access request' if fixing else 'Request employee access'
-            sample = self.state['hires']['avery']
-            hint = (f'<div class="correction-note"><strong>Correction needed</strong><p>{e(request.get("correction"))}</p></div>' if fixing
-                    else f'<p class="sample-hint"><strong>Demo offer:</strong> {e(sample["name"])} · {e(sample["email"])} · Starts {e(date_label(sample["start"]))}</p>')
-            fields = field('Full name as shown on your offer letter', 'name', request.get('name', '') if fixing else '', attrs='required maxlength="100" autocomplete="name"')
-            fields += field('Email on your offer', 'email', request.get('email', '') if fixing else '', 'email', 'required maxlength="254" autocomplete="username"')
-            fields += field('Start date on your offer', 'start', request.get('start', '') if fixing else '', 'date', 'required')
-            fields += field('Offer letter attachment', 'file', kind='file', attrs='accept=".pdf,.doc,.docx" aria-describedby="offer-upload-help"')
-            previous_offer = request.get('submitted_offer') if fixing else None
-            tip = f'Existing attachment: {previous_offer["name"]}. Upload a file only if you need to replace it.' if previous_offer else 'Attach a PDF or Word copy if your employer has not added your offer to Onboard. Use a sample file under 750 KB in this demo.'
-            fields += f'<small id="offer-upload-help">{e(tip)}</small>'
-            if not fixing:
-                fields += field('Create password', 'password', kind='password', attrs='required minlength="8" maxlength="128" autocomplete="new-password"')
-                fields += '<small>Use a sample password with at least eight characters.</small>'
-            return title, heading(title, 'Enter the name, email, and start date from your offer letter.') + hint + self.form(path, fields, 'Resubmit request' if fixing else 'Submit for approval', upload=True) + back
+        if path == '/signup':
+            title = 'Register for employee access'
+            description = 'Enter your full name and email as they appear on the Excel roster your employer imported.'
+            fields = field('Full name on your offer letter', 'name', attrs='required maxlength="100" autocomplete="name"')
+            fields += field('Email on your offer', 'email', kind='email', attrs='required maxlength="254" autocomplete="username"')
+            fields += field('Create password', 'password', kind='password', attrs='required minlength="8" maxlength="128" autocomplete="new-password"')
+            fields += '<small>Use a sample password with at least eight characters.</small>'
+            return title, heading(title, description) + self.form(path, fields, 'Register') + back
         if path == '/pending':
-            status = request.get('status', 'Pending')
-            title, note, action = {
-                'Pending': ('Waiting for employer approval', 'You can sign in once your employer approves your request.', link('Back to sign in', '/employee-login')),
-                'Approved': ('Your access is approved', 'Sign in to enter your onboarding workspace.', link('Employee sign in', '/employee-login', 'primary')),
-                'Changes requested': ('Your access request needs a correction', request.get('correction', ''), link('Update access request', '/fix-access', 'primary')),
-                'Declined': ('Your request was declined', 'Check your offer letter before submitting a new request.', link('Request employee access', '/signup', 'primary')),
-            }[status]
-            if status == 'Pending':
-                action = link('Refresh status', '/pending', 'primary') + action
-            summary = facts([('Full name', request.get('name')), ('Email', request.get('email')),
-                             ('Start date', date_label(request['start']) if request.get('start') else 'Not provided'),
-                             ('Offer letter', (request.get('submitted_offer') or {}).get('name', 'No attachment'))])
-            return title, heading(title, note) + chip('Pending approval' if status == 'Pending' else status) + f'<div class="access-summary">{summary}</div><div class="actions">{action}</div>' + back
+            if request.get('status') == 'Approved':
+                title = 'Your access is confirmed'
+                return title, heading(title, 'Sign in to continue onboarding.') + link('Employee sign in', '/employee-login', 'primary')
+            title = 'Registration rejected'
+            note = 'Your name and email did not match an imported roster entry. Check them against your offer letter before trying again.'
+            return title, heading(title, note) + link('Try registration again', '/signup', 'primary') + back
         title = 'Employer application'
         fields = field('Company name', 'name', attrs='required maxlength="100"') + field('Work domain', 'domain', attrs='required maxlength="100"') + field('Hiring contact email', 'email', kind='email', attrs='required')
         return title, heading(title, 'Send your company details to the platform administrator.') + self.form(path, fields, 'Request approval') + back
 
-    def permission_action(self, request):
-        if request['status'] != 'Pending':
-            return request['status'], ''
-        offer = offer_for(self.state, request)
-        if not offer:
-            return ('Offer attached' if request.get('submitted_offer') else 'Offer needed'), ''
-        if offer_mismatches(offer, request):
-            return 'Offer details differ', link('Request correction', url('/access-correction', id=request['id']), 'primary')
-        return 'Pending approval', self.action('/approve-access', 'Approve access', 'primary', id=request['id'])
-
     def access_review(self, request):
-        offer = offer_for(self.state, request) or {}
-        request_id = request['id']
-        label, primary = self.permission_action(request)
-        file = request.get('submitted_offer')
-        other = ''
-        if request['status'] == 'Pending':
-            if not offer and file and request.get('start'):
-                primary = self.action('/confirm-offer', 'Confirm submitted offer', 'primary', id=request_id)
-            other = ((link('Request correction', url('/access-correction', id=request_id)) if label != 'Offer details differ' else '')
-                     + self.action('/decline-access', 'Decline request', id=request_id))
-        details = facts([('Submitted name', request['name']), ('Name on offer letter', offer.get('name', 'No issued offer found')),
-                         ('Submitted email', request['email']), ('Email on issued offer', offer.get('email', '—')),
-                         ('Submitted start date', date_label(request['start']) if request.get('start') else 'Not provided'),
-                         ('Start date on issued offer', date_label(offer['start']) if offer else '—')])
-        if file:
-            details += f'<div class="actions">{link("Download submitted offer", url("/download-submitted-offer", id=request_id))}<small>{e(file["name"])}</small></div>'
-        note = f'<p class="correction-note">{e(request["correction"])}</p>' if request.get('correction') else ''
-        differences = ' and '.join(offer_mismatches(offer, request)) if offer else ''
-        descriptions = {'Offer needed': 'Ask the employee to attach their offer letter or correct their offer email.',
-                        'Offer attached': 'Review the attachment against your hiring records before confirming the employee’s offer.',
-                        'Offer details differ': f'The submitted {differences} differ from the issued offer.',
-                        'Pending approval': 'The submitted details match an issued offer.'}
-        decision = chip(label) + f'<p class="decision-detail">{e(descriptions.get(label, ""))}</p>{note}<div class="actions">{primary}{other}</div>'
-        return heading('Review access request', 'Compare the signup information with the offer.', link('Back to permissions', '/permissions')) + f'<div class="columns">{panel("Request details", details)}{panel("Access decision", decision)}</div>'
-
-    def access_editor(self, request):
-        title = 'Request access correction'
-        detail = f'Tell {request["name"]} which offer details to correct.'
-        fields = hidden('id', request['id']) + area('Message to candidate', 'note', required=True)
-        return title, heading(title, detail, link('Back to request', url('/review-access', id=request['id']))) + panel('Request details', self.form('/access-correction', fields, 'Send correction request'))
+        granted = request['status'] == 'Approved'
+        result = 'Access granted' if granted else 'Rejected'
+        person = self.state['hires'].get(request.get('hire_id'))
+        batch = self.state.get('batches', {}).get(person.get('batch'), {}) if person else {}
+        details = facts([('Submitted name', request['name']), ('Submitted email', request['email']),
+                         ('Joining batch', batch.get('name', '—')),
+                         ('Start date', date_label(person['start']) if person else '—')])
+        if (file := request.get('submitted_offer')):
+            details += f'<div class="actions">{link("Download previous attachment", url("/download-submitted-offer", id=request["id"]))}<small>{e(file["name"])}</small></div>'
+        reason = ('The employee can sign in and continue onboarding.' if granted
+                  else 'The name and email did not match an imported roster entry.')
+        return heading('Registration result', reason, link('Back to access results', '/permissions')) + panel('Submitted details', chip(result) + details)
 
     def candidate_card(self, name, chart, description, waiting, action):
         return (f'<article class="candidate-card">{chart}<div class="candidate-summary"><h3>{e(name)}</h3>'
@@ -378,7 +333,7 @@ class Views:
                    '<p>Your checklist, joining details, and people to contact in one place.</p>'
                    f'{link("Continue onboarding", target, "primary")}</div><div class="welcome-art" aria-hidden="true"><div class="art-ring"></div>'
                    '<div class="art-sheet"><span>✓</span><i></i><i></i><i></i></div><div class="art-check">✓</div></div></section>')
-        metrics = ('<div class="metrics">' + panel('Start date', f'<strong>{e(date_label(person["start"]))}</strong>') + panel('Onboarding status', chip(person['status']))
+        metrics = ('<div class="metrics">' + panel('Start date', f'<strong>{e(date_label(person["start"]))}</strong>') + panel('Onboarding status', chip(info['status']))
                    + panel('Your progress', f'<div class="progress-detail">{ring(info["completed"], info["total"])}<strong>{info["completed"]} of {info["total"]} tasks</strong></div>') + '</div>')
         todo = panel('Your next steps', self.task_list(person, info['remaining'][:5], '/home'))
         side = panel('First day', facts([('Date', date_label(person['start'])), ('Location', person['venue'] or 'To be confirmed')]) + '<div class="actions">' + link('See joining details', '/ready') + '</div>')

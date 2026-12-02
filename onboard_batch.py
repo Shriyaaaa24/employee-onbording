@@ -10,7 +10,7 @@ import re
 from xml.etree import ElementTree as XML
 from zipfile import BadZipFile, ZipFile
 
-from onboard_model import clean_email, clean_name, due, offer_for, offer_mismatches, progress
+from onboard_model import clean_email, clean_name, due, progress
 
 HEADERS = ('Full name', 'Email', 'Start date', 'Team', 'Location')
 ALIASES = {
@@ -19,11 +19,10 @@ ALIASES = {
     'start date': 'start', 'joining date': 'start', 'date of joining': 'start',
     'team': 'team', 'department': 'team', 'location': 'location', 'office': 'location',
 }
-STATES = ('Awaiting approval', 'Ongoing', 'Completed', 'Not started', 'Needs access correction')
+STATES = ('Ongoing', 'Completed', 'Not started', 'Registration rejected')
 MAX_ROWS = 2000
 MAX_WORKBOOK = 1_500_000
 MAX_PART = 6_000_000
-OFFERS = ('Offer matches', 'Mismatch', 'Offer missing')
 WINDOWS = [('', 'Any start date'), ('7', 'Starting in 7 days'), ('30', 'Starting in 30 days'), ('past', 'Already started')]
 
 
@@ -180,13 +179,6 @@ def csv_bytes(rows):
     for row in rows:
         writer.writerow([f"'{value}" if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@')) else value for value in row])
     return output.getvalue().encode('utf-8-sig')
-
-
-def offer_group(state, request):
-    offer = offer_for(state, request)
-    if not offer:
-        return 'Offer missing'
-    return 'Mismatch' if offer_mismatches(offer, request) else 'Offer matches'
 
 
 def candidate_filters(state, query):

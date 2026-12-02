@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from onboard_batch import OFFERS, STATES, WINDOWS, candidate_filters, offer_group, queue_filters
+from onboard_batch import STATES, WINDOWS, candidate_filters, queue_filters
 from onboard_model import ROLES, date_label
 from onboard_views import Views, chip, e, empty, field, heading, hidden, lines, link, panel, ring, select, tabs, url
 
@@ -54,7 +54,7 @@ class BatchViews(Views):
 
     def dashboard(self):
         people = candidate_filters(self.state, {})
-        pending = [request for request in self.state['access'].values() if request['status'] == 'Pending']
+        rejected = sum(request['status'] == 'Declined' for request in self.state['access'].values())
         upcoming = candidate_filters(self.state, {'window': '7', 'ready': 'no'})
         counts = {name: sum(info['status'] == name for _, info, _ in people) for name in STATES}
         corrections = sum(file['status'] == 'Resubmitted' for person, _, _ in people for file in person['documents'])
@@ -63,8 +63,7 @@ class BatchViews(Views):
         overdue = len(queue_filters(self.state, overdue_query, '' if self.hr else self.role))
         groups = []
         if self.hr:
-            groups.extend([(len(pending), 'approvals to review', link('Open approvals', '/permissions')),
-                           (corrections, 'replacements uploaded', link('Open replacements', '/candidates?needs=resubmitted')),
+            groups.extend([(corrections, 'replacements uploaded', link('Open replacements', '/candidates?needs=resubmitted')),
                            (laptops, 'laptops due in the next 7 days', link('Open IT queue', '/queue?owner=it&due=week&task=laptop'))])
         groups.append((overdue, 'overdue tasks', link('Open task queue', url('/queue', **overdue_query))))
         groups = [(count, label, action) for count, label, action in groups if count]
@@ -73,7 +72,9 @@ class BatchViews(Views):
                    '<div class="dialog-heading"><h2 id="notification-title">Notifications</h2><button class="button secondary" autofocus '
                    f'popovertarget="notifications" popovertargetaction="hide">Close</button></div>{notices}</section>')
         action = f'<button class="button secondary" popovertarget="notifications">Notifications ({sum(count for count, _, _ in groups)})</button>'
-        stat_rows = [('Awaiting approval', len(pending)), ('Completed', counts['Completed']), ('Not started', counts['Not started'])]
+        stat_rows = [('Completed', counts['Completed']), ('Not started', counts['Not started'])]
+        if self.hr:
+            stat_rows.append(('Rejected registrations', rejected))
         stats = '<dl class="dashboard-stats">' + ''.join(f'<div><dt>{label}</dt><dd>{count}</dd></div>' for label, count in stat_rows) + '</dl>'
         overview = f'<div class="onboarding-overview">{ring(counts["Ongoing"], len(people), "ongoing", True)}{stats}</div>'
         candidates = ''.join(self.candidate_card(person['name'], ring(info['completed'], info['total']), f'{info["status"]} · Starts {date_label(person["start"])}',
@@ -120,7 +121,7 @@ class BatchViews(Views):
             return heading('Joining batches', 'Bring employees with a shared intake into one workspace.', actions) + panel('Joining batches', empty('No batches yet. Import an Excel roster to create one.'))
         people = candidate_filters(self.state, {'batch': batch_id})
         counts = {name: sum(info['status'] == name for _, info, _ in people) for name in STATES}
-        colors = ['#b94318', '#e57b35', '#3b775a', '#d8c1b5', '#ecb77e']
+        colors = ['#b94318', '#3b775a', '#d8c1b5', '#ecb77e']
         stops, cursor = [], 0
         for color, name in zip(colors, STATES):
             stop = cursor + counts[name] * 100 / max(len(people), 1)
@@ -136,7 +137,7 @@ class BatchViews(Views):
         alert = f'<div class="batch-alert"><strong>{len(upcoming)} starting soon and not ready</strong>{link("View joiners", url("/candidates", batch=batch_id, window="7", ready="no"))}</div>' if upcoming else ''
         links = link('Open candidate directory', url('/candidates', batch=batch_id)) + link('Open team queue', url('/queue', batch=batch_id))
         if self.hr:
-            links += link('Open approvals', url('/permissions', batch=batch_id)) + link('Assign batch task', url('/batch-task', batch=batch_id))
+            links += link('View access results', url('/permissions', batch=batch_id)) + link('Assign batch task', url('/batch-task', batch=batch_id))
         choose = filter_form('/batches', select('Joining batch', 'batch', choices, batch_id))
         return heading('Joining batches', 'Track readiness and onboarding for each intake.', actions) + choose + alert + panel(batch['name'], f'<div class="onboarding-overview batch-overview">{chart}{legend}</div><div class="actions">{links}</div>')
 
@@ -168,51 +169,25 @@ class BatchViews(Views):
         return title, heading(title, f'{review["batch_name"]} · {review["filename"]}', next_step) + cards + exceptions + good
 
     def permissions(self):
-        states = ['Pending', 'Changes requested', 'Approved', 'Declined']
-        status = self.query.get('status', 'Pending')
-        status = status if status in states else 'Pending'
+        labels = {'': 'All results', 'Approved': 'Access granted', 'Declined': 'Rejected'}
+        status = self.query.get('status', '')
+        status = status if status in labels else ''
         batch = self.query.get('batch', '')
-        group = self.query.get('group', '') if status == 'Pending' else ''
         records = self.state['access'].values()
         if batch:
             emails = {person['email'] for person in self.state['hires'].values() if person.get('batch') == batch}
             records = [item for item in records if item['email'] in emails]
-        requests = [item for item in records if item['status'] == status]
-        groups = {label: [item for item in requests if offer_group(self.state, item) == label] for label in OFFERS} if status == 'Pending' else {}
-        matches = groups.get('Offer matches', [])
-        eligible = {item['id'] for item in matches}
-        selected, footer = page_slice(groups.get(group, requests), self.query, '/permissions')
-        form_id = 'bulk-selection'
+        results = [item for item in records if not status or item['status'] == status]
+        selected, footer = page_slice(list(reversed(results)), self.query, '/permissions')
         rows = []
         for request in selected:
-            ready = request['id'] in eligible
-            check = f'<label><span class="sr-only">Select {e(request["name"])}</span><input type="checkbox" name="pick_{e(request["id"])}" value="yes" form="{form_id}"></label>' if ready else '—'
-            label, action = self.permission_action(request)
-            rows.append(f'<tr><td>{check}</td><td><strong>{e(request["name"])}</strong></td><td>{e(request["email"])}</td>'
-                        f'<td>{chip(label)}</td><td><div class="row-actions">{action}{link("Review", url("/review-access", id=request["id"]))}</div></td></tr>')
+            result = 'Access granted' if request['status'] == 'Approved' else 'Rejected'
+            rows.append(f'<tr><td><strong>{e(request["name"])}</strong></td><td>{e(request["email"])}</td>'
+                        f'<td>{chip(result)}</td><td>{link("View result", url("/review-access", id=request["id"]))}</td></tr>')
         selector = filter_form('/permissions', self.batch_field() + hidden('status', status), url('/permissions', status=status))
-        states_html = tabs([(name, url('/permissions', status=name, batch=batch)) for name in states], status)
-        grouped = ''
-        if groups:
-            options = [('', 'All pending', len(requests))] + [(name, name, len(groups[name])) for name in OFFERS]
-            grouped = tabs([(f'{label} ({count})', url('/permissions', status=status, group=name, batch=batch)) for name, label, count in options], next(f'{label} ({count})' for name, label, count in options if name == group) if group in {item[0] for item in options} else '')
-        actions = ''
-        if matches and group in {'', 'Offer matches'}:
-            choose = (f'<form class="inline-form" id="{form_id}" method="post" action="/bulk-prepare">{hidden("csrf", self.session["csrf"])}{hidden("batch", batch)}'
-                      '<button class="button secondary">Review selected</button></form>') if any(item['id'] in eligible for item in selected) else ''
-            actions = '<div class="row-actions bulk-actions">' + choose + self.action('/bulk-prepare', f'Review all {len(matches)} matches', 'primary', batch=batch, mode='all') + '</div>'
-        listing = table(['Select', 'Submitted name', 'Email', 'Status', 'Actions'], rows) if rows else empty('No requests in this view.')
-        return heading('Employee access requests', 'Approve matching offers in bulk or review exceptions one at a time.') + panel('Permissions', selector + states_html + grouped + actions + listing + footer)
-
-    def bulk_review(self, review):
-        requests = [self.state['access'][key] for key in review['ids'] if key in self.state['access']]
-        count = len(requests)
-        selection = f'{count} request' + ('s' if count != 1 else '')
-        rows = [f'<tr><td><strong>{e(item["name"])}</strong></td><td>{e(item["email"])}</td><td>{chip(offer_group(self.state, item))}</td></tr>' for item in requests[:20]]
-        suffix = f'<p class="muted">Showing the first 20 of {count} selected requests.</p>' if count > 20 else ''
-        listing = table(['Candidate', 'Email', 'Offer check'], rows)
-        actions = '<div class="row-actions">' + self.action('/bulk-approve', f'Approve {selection}', 'primary') + link('Cancel', url('/permissions', batch=review.get('batch', ''))) + '</div>'
-        return heading('Bulk access approval', f'Confirm access for {selection}. Onboard checks each match again when you approve.') + panel('Review approval', listing + suffix + actions)
+        states_html = tabs([(label, url('/permissions', status=name, batch=batch)) for name, label in labels.items()], labels[status])
+        listing = table(['Submitted name', 'Email', 'Result', 'Details'], rows) if rows else empty('No registrations in this view.')
+        return heading('Access results', 'View employee registration results. New registrations are checked against the imported roster.') + panel('Registrations', selector + states_html + listing + footer)
 
     def team_queue(self):
         selected_role = self.query.get('owner', 'all') if self.hr else self.role

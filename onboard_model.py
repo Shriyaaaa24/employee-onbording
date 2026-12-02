@@ -133,19 +133,19 @@ def access_for(state, person):
     return next((request for request in state['access'].values() if request.get('hire_id') == person['id'] or request['email'] == person['email']), None)
 
 
-def offer_for(state, request):
-    return next((person for person in state['hires'].values() if person['email'] == request['email'] and person['offer'] != 'Not issued'), None)
-
-
-def offer_mismatches(offer, request):
-    differences = []
-    if not same_name(offer['name'], request['name']):
-        differences.append('name')
-    if offer['email'] != request['email']:
-        differences.append('email')
-    if request.get('start') and offer['start'] != request['start']:
-        differences.append('start date')
-    return differences
+def check_roster_access(state, request):
+    person = next((candidate for candidate in state['hires'].values()
+                   if candidate.get('batch') in state.get('batches', {})
+                   and candidate['email'] == request['email'] and same_name(candidate['name'], request['name'])), None)
+    if person:
+        request.update(status='Approved', hire_id=person['id'], start=person['start'])
+        activity(request, 'Roster match · Access granted', 'Onboard')
+    else:
+        request.update(status='Declined')
+        for field in ('hire_id', 'start', 'password'):
+            request.pop(field, None)
+        activity(request, 'Roster match failed · Registration rejected', 'Onboard')
+    return person
 
 
 def corrections(person):
@@ -164,7 +164,7 @@ def progress(state, person):
     remaining = [task for task in candidate_tasks if not task['done']]
     completed = len(candidate_tasks) - len(remaining)
     replacements = corrections(person)
-    waiting_status = {'Pending': 'Awaiting approval', 'Changes requested': 'Needs access correction'}
+    waiting_status = {'Declined': 'Registration rejected'}
     status = waiting_status.get(request.get('status'))
     if not status:
         if person['status'] == 'Approved' and not remaining and not replacements:
@@ -176,14 +176,12 @@ def progress(state, person):
     tasks = {task['id']: task for task in person['tasks']}
     next_task = min((task for task in tasks.values() if not task['done']), key=lambda task: task['offset'], default=None)
     readiness = [(label, tasks.get(task_id)) for task_id, label in FIRST_DAY]
-    if status == 'Awaiting approval':
-        waiting = 'Waiting on HR · Approve employee access'
-    elif status == 'Needs access correction':
-        waiting = 'Waiting on candidate · Correct access request'
+    if status == 'Registration rejected':
+        waiting = 'Waiting on candidate · Register with the roster name and email'
     elif replacements:
         waiting = f'Waiting on candidate · Resubmit {replacements[0]["name"]}'
     elif status == 'Not started':
-        waiting = 'Waiting on candidate · Request employee access'
+        waiting = 'Waiting on candidate · Register for access'
     elif status == 'Completed':
         waiting = 'All onboarding tasks complete'
     elif next_task:

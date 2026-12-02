@@ -16,20 +16,19 @@ from urllib.parse import parse_qsl, urlsplit
 from wsgiref.simple_server import WSGIServer, make_server
 
 from batch_views import BatchViews
-from onboard_batch import HEADERS, MAX_WORKBOOK, IntakeError, csv_bytes, offer_group, read_intake
+from onboard_batch import HEADERS, MAX_WORKBOOK, IntakeError, csv_bytes, read_intake
 from onboard_model import (
-    DEMO_ACCOUNTS, FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, activity, clean_email, clean_name, corrections,
-    database, due, initialize, key, new_hire, offer_for, offer_mismatches, password_hash, password_matches, set_task,
+    DEMO_ACCOUNTS, FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, activity, check_roster_access, clean_email, clean_name, corrections,
+    database, due, initialize, key, new_hire, password_hash, password_matches, set_task,
 )
 from onboard_views import heading, panel, url
 
 ROOT = Path(__file__).resolve().parent
-PUBLIC = {'/', '/signup', '/pending', '/fix-access', '/employee-login', '/employer-login', '/employer-application'}
+PUBLIC = {'/', '/signup', '/pending', '/employee-login', '/employer-login', '/employer-application'}
 EMPLOYEE = {'/home', '/offer', '/download-offer', '/details', '/ready', '/company', '/project', '/feedback', '/request', '/resubmit'}
 EMPLOYER = {'/employer', '/candidate', '/candidates', '/batches', '/queue', '/tasks', '/role'}
-HR_BATCH = {'/batch-import', '/batch-review', '/batch-commit', '/batch-errors', '/batch-template', '/batch-sample',
-            '/batch-task', '/bulk-prepare', '/bulk-review', '/bulk-approve'}
-HR = {'/permissions', '/review-access', '/confirm-offer', '/download-submitted-offer', '/access-correction', '/approve-access', '/decline-access',
+HR_BATCH = {'/batch-import', '/batch-review', '/batch-commit', '/batch-errors', '/batch-template', '/batch-sample', '/batch-task'}
+HR = {'/permissions', '/review-access', '/download-submitted-offer',
       '/documents', '/document-correction', '/document-reviewed', '/verification', '/onboarding-status',
       '/templates', '/template-step', '/publish-template', '/content', '/content-edit'} | HR_BATCH
 ADMIN = {'/admin', '/settings', '/employer-approve', '/employer-changes', '/site-status', '/messaging-status', '/support-resolved'}
@@ -172,108 +171,42 @@ def set_session(session, **fields):
     session.update(csrf=key(), **fields)
 
 
-def employee_offer_details(state, fields, email, previous=None):
-    details = dict(name=clean_name(value(fields, 'name', 100, True)), email=email, start=start_date(fields))
-    attachment = upload_file(fields, signed_offer=True)
-    if not attachment and previous:
-        attachment = previous.get('submitted_offer')
-    if not attachment and not offer_for(state, details):
-        raise AppError('We could not find an issued offer for this email. Check the email on your offer or attach a copy of the offer letter.')
-    if attachment:
-        details['submitted_offer'] = attachment
-    return details
-
-
 def login_or_signup(state, session, path, fields):
-    access = state['access']
+    email = address(fields)
+    password = fields.get('password', '')
     if path == '/employer-login':
-        email = address(fields)
-        supplied = fields.get('password', '')
         account = DEMO_ACCOUNTS.get(email)
-        if not account or not isinstance(supplied, str) or not hmac.compare_digest(account[0].encode(), supplied.encode()):
+        if not account or not isinstance(password, str) or not hmac.compare_digest(account[0].encode(), password.encode()):
             raise AppError('Email or password is incorrect.')
         role = account[1]
         set_session(session, kind='employer', role=role, hire_id='avery')
         return role_home(role), ''
-    if path == '/fix-access':
-        request = request_for(state, session.get('request_id'), 'Changes requested')
-        email = address(fields)
-        if any(item['id'] != request['id'] and item['email'] == email and item['status'] != 'Declined' for item in access.values()):
-            raise AppError('That email is already used for another access request.')
-        details = employee_offer_details(state, fields, email, request)
-        for record_id in [item['id'] for item in access.values() if item['id'] != request['id'] and item['email'] == email and item['status'] == 'Declined']:
-            del access[record_id]
-        request.update(details, status='Pending')
-        request.pop('correction', None)
-        activity(request, 'Access request resubmitted', request['name'])
-        return '/pending', 'Corrected request sent for approval.'
-    email = address(fields)
-    password = fields.get('password', '')
     if not isinstance(password, str) or not 8 <= len(password) <= 128:
         raise AppError('Use a password with at least eight characters.' if path == '/signup' else 'Email or password is incorrect.')
+    access = state['access']
     request = next((item for item in access.values() if item['email'] == email), None)
     if path == '/signup':
-        if request and request['status'] != 'Declined':
-            raise AppError('An access request already exists for this email. Use employee sign-in to check its status.')
-        details = employee_offer_details(state, fields, email)
-        resubmitted = request is not None
+        name = clean_name(value(fields, 'name', 100, True))
+        if request and request['status'] == 'Approved':
+            raise AppError('This email is already registered. Use employee sign-in.')
         request = request or dict(id=key(), activity=[])
-        request.pop('submitted_offer', None)
-        request.update(details, password=password_hash(password), status='Pending')
+        request.update(name=name, email=email)
         request.pop('correction', None)
         access[request['id']] = request
-        activity(request, 'Access request resubmitted' if resubmitted else 'Access request submitted', request['name'])
-        set_session(session, request_id=request['id'])
-        return '/pending', 'Request submitted for approval.'
-    if not request or not password_matches(password, request.get('password')):
+        person = check_roster_access(state, request)
+        if not person:
+            set_session(session, request_id=request['id'])
+            return '/pending', ''
+        request['password'] = password_hash(password)
+        set_session(session, role='joiner', kind='employee', request_id=request['id'], hire_id=person['id'])
+        return '/home', 'Your registration matched the Excel roster. You can continue onboarding.'
+    if not request or request['status'] != 'Approved' or not password_matches(password, request.get('password')):
         raise AppError('Email or password is incorrect.')
-    if request['status'] != 'Approved':
-        set_session(session, request_id=request['id'])
-        return ('/fix-access' if request['status'] == 'Changes requested' else '/pending'), ''
     person = state['hires'].get(request.get('hire_id'))
     if not person:
-        raise AppError('The candidate record is unavailable. Ask HR to check the approval.')
+        raise AppError('The employee record is unavailable. Ask HR to check the roster.')
     set_session(session, role='joiner', kind='employee', request_id=request['id'], hire_id=person['id'])
     return ('/home' if person['forms_submitted'] else '/details'), ''
-
-
-def decide_access(state, path, fields, role):
-    request = request_for(state, value(fields, 'id', required=True), 'Pending')
-    person = offer_for(state, request)
-    actor = ROLES[role]
-    if path == '/approve-access':
-        if not person or offer_mismatches(person, request):
-            raise AppError('The employee’s offer details must match a verified offer before approval.')
-        approve_request(request, person, actor)
-        return url('/permissions', status='Approved'), 'Employee access approved.'
-    if path == '/decline-access':
-        request['status'] = 'Declined'
-        request.pop('password', None)
-        activity(request, 'Access declined', actor)
-        return url('/permissions', status='Declined'), 'Employee access declined.'
-    if path == '/access-correction':
-        note = value(fields, 'note', required=True)
-        request.update(status='Changes requested', correction=note)
-        activity(request, 'Access correction requested', actor, note)
-        return url('/permissions', status='Changes requested'), 'Access correction sent.'
-    if person:
-        raise AppError('This request already has an issued offer.')
-    if not request.get('submitted_offer') or not request.get('start'):
-        raise AppError('Ask the employee to provide their start date and a copy of their offer letter.')
-    person = next((item for item in state['hires'].values() if item['email'] == request['email']), None)
-    if person and offer_mismatches(person, request):
-        raise AppError('The employee’s details differ from their existing joiner record. Request a correction before confirming the offer.')
-    if not person:
-        person = new_hire(request['name'], request['email'], request['start'], state['published_template'])
-        state['hires'][person['id']] = person
-    person['offer'] = 'Issued'
-    activity(request, 'Employee-submitted offer verified', actor)
-    return url('/review-access', id=request['id']), 'Submitted offer confirmed. You can now approve access.'
-
-
-def approve_request(request, person, actor):
-    request.update(status='Approved', hire_id=person['id'])
-    activity(request, 'Access approved', actor)
 
 
 def session_review(state, session, kind):
@@ -350,36 +283,6 @@ def batch_flow(state, session, path, fields):
             batches[batch['id']] = batch
         review.update(committed=True, imported=imported, batch=batch['id'] if imported else '')
         return '/batch-review', f'Imported {imported} joiner records.'
-    if path == '/bulk-prepare':
-        batch = value(fields, 'batch', 80)
-        emails = {item['email'] for item in state['hires'].values() if item.get('batch') == batch} if batch else None
-        selected = {name[5:] for name, choice in fields.items() if name.startswith('pick_') and choice == 'yes'}
-        mode_all = value(fields, 'mode') == 'all'
-        ids = [item['id'] for item in state['access'].values() if item['status'] == 'Pending'
-               and (mode_all or item['id'] in selected) and (emails is None or item['email'] in emails)
-               and offer_group(state, item) == 'Offer matches']
-        if not ids:
-            raise AppError('Select at least one pending request with a matching offer.')
-        save_review(state, session, 'bulk_reviews', dict(ids=ids, batch=batch))
-        return '/bulk-review', ''
-    if path == '/bulk-approve':
-        review = session_review(state, session, 'bulk_reviews')
-        approved = 0
-        for request_id in review['ids']:
-            request = state['access'].get(request_id)
-            if not request or request['status'] != 'Pending' or offer_group(state, request) != 'Offer matches':
-                continue
-            person = offer_for(state, request)
-            if review['batch'] and person.get('batch') != review['batch']:
-                continue
-            approve_request(request, person, ROLES['hr'])
-            approved += 1
-        skipped = len(review['ids']) - approved
-        state['bulk_reviews'].pop(session.pop('bulk_reviews'), None)
-        message = f'Approved {approved} {"request" if approved == 1 else "requests"}.'
-        if skipped:
-            message += f' Skipped {skipped} that changed after review.'
-        return url('/permissions', status='Approved', batch=review['batch']), message
     batch_id = value(fields, 'batch', 80, True)
     batch = state.get('batches', {}).get(batch_id)
     title = value(fields, 'title', 100, True)
@@ -618,19 +521,17 @@ def person_flow(state, session, path, fields):
 
 PERSON_POST = {'/offer', '/details', '/resubmit', '/document-correction', '/document-reviewed', '/issue-offer', '/onboarding-status',
                '/joining', '/task-status', '/feedback', '/messages', '/request', '/request-resolved', '/verification'}
-POST_ROUTES = PUBLIC - {'/', '/pending'} | PERSON_POST | {'/approve-access', '/decline-access', '/confirm-offer', '/access-correction',
+POST_ROUTES = PUBLIC - {'/', '/pending'} | PERSON_POST | {
     '/role', '/logout', '/help', '/template-step', '/publish-template', '/content-edit', '/employer-approve', '/employer-changes',
-    '/site-status', '/messaging-status', '/support-resolved', '/batch-import', '/batch-commit', '/bulk-prepare', '/bulk-approve', '/batch-task'}
+    '/site-status', '/messaging-status', '/support-resolved', '/batch-import', '/batch-commit', '/batch-task'}
 
 
 def mutate(state, session, path, fields):
     if path not in POST_ROUTES:
         raise AppError('This action could not be found.', '404 Not Found')
     role = session.get('role')
-    if path in {'/signup', '/employee-login', '/employer-login', '/fix-access'}:
+    if path in {'/signup', '/employee-login', '/employer-login'}:
         return login_or_signup(state, session, path, fields)
-    if path in {'/approve-access', '/decline-access', '/confirm-offer', '/access-correction'}:
-        return decide_access(state, path, fields, role)
     if path in HR_BATCH:
         return batch_flow(state, session, path, fields)
     if path in PERSON_POST:
@@ -659,13 +560,9 @@ def get_page(view):
     if path in PUBLIC:
         if path == '/pending' and view.session.get('request_id') not in view.state['access']:
             raise AppRedirect('/signup')
-        if path == '/fix-access':
-            request = view.state['access'].get(view.session.get('request_id'))
-            if not request or request['status'] != 'Changes requested':
-                raise AppRedirect('/employee-login')
         return view.access(path)
     simple = {
-        '/employer': ('Employer dashboard', view.dashboard), '/permissions': ('Permissions', view.permissions),
+        '/employer': ('Employer dashboard', view.dashboard), '/permissions': ('Access results', view.permissions),
         '/candidates': ('Candidate directory', view.directory), '/batches': ('Joining batches', view.batches),
         '/queue': ('Team task queue', view.team_queue), '/batch-import': ('Import Excel', view.intake),
         '/batch-task': ('Assign batch task', view.batch_task),
@@ -679,8 +576,6 @@ def get_page(view):
         return title, render()
     if path == '/batch-review':
         return view.review_import(session_review(view.state, view.session, 'intake_reviews'))
-    if path == '/bulk-review':
-        return 'Bulk access approval', view.bulk_review(session_review(view.state, view.session, 'bulk_reviews'))
     if path in {'/ready', '/company', '/project'}:
         return view.track({'/ready': 'Before joining', '/company': 'Company', '/project': 'Project'}[path])
     if path in {'/joining', '/request', '/help'}:
@@ -689,9 +584,8 @@ def get_page(view):
         return view.template_editor(path)
     if path in {'/admin', '/settings'}:
         return view.platform()
-    if path in {'/review-access', '/access-correction'}:
-        request = request_for(view.state, query.get('id'), None if path == '/review-access' else 'Pending')
-        return ('Review access request', view.access_review(request)) if path == '/review-access' else view.access_editor(request)
+    if path == '/review-access':
+        return 'Registration result', view.access_review(request_for(view.state, query.get('id')))
     if path in {'/resubmit', '/document-correction'}:
         person = find_person(view.state, view.session, query.get('id'))
         file = find_document(person, query.get('file'))
@@ -710,6 +604,11 @@ class Onboard:
     def __init__(self, path):
         self.path = path
         self.secret = initialize(path)
+        with database(path, write=True) as state:
+            for request in state['access'].values():
+                if request['status'] in {'Pending', 'Changes requested'}:
+                    check_roster_access(state, request)
+            state.pop('bulk_reviews', None)
 
     def read_session(self, header):
         cookies = SimpleCookie()
@@ -801,7 +700,7 @@ class Onboard:
             if isinstance(fields.get('file_id'), str):
                 query['file'] = fields['file_id']
             with database(self.path) as state:
-                error_page = {'/bulk-prepare': '/permissions', '/bulk-approve': '/permissions', '/batch-commit': '/batch-review'}.get(path, path)
+                error_page = '/batch-review' if path == '/batch-commit' else path
                 view = BatchViews(state, session, error_page, query)
                 try:
                     title, body = get_page(view) if role_allowed(path, view.role) else ('Onboard', heading('Page unavailable'))
