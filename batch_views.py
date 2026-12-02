@@ -146,7 +146,7 @@ class BatchViews(Views):
         fields += field('Excel or CSV file', 'file', kind='file', attrs='required accept=".xlsx,.csv"')
         fields += '<label class="check-field"><input type="checkbox" name="issued" value="yes" required> These rows are from issued offers.</label>'
         guide = ('<p>Use the first visible sheet. Include Full name, Email, Start date, Team, and Location. Use Excel dates or YYYY-MM-DD.</p>'
-                 '<div class="row-actions">' + link('Download template CSV', '/batch-template') + link('Download 100 sample joiners', '/batch-sample') + '</div>')
+                 '<div class="row-actions">' + link('Download roster CSV template', '/batch-template') + link('Download 100 sample joiners', '/batch-sample') + '</div>')
         return heading('Import Excel', 'Upload an intake roster and review errors before creating joiner records.', link('Back to batches', '/batches')) + panel('Upload issued offers', guide + self.form('/batch-import', fields, 'Review import', upload=True))
 
     def review_import(self, review):
