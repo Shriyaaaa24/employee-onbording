@@ -23,7 +23,7 @@ The employer demo account can preview team roles such as IT or Project manager. 
 
 ## Run a joining batch of 100
 
-1. Sign in as HR and open **Joining batches → Import Excel**. Choose an `.xlsx` file or UTF-8 CSV. The first visible Excel sheet needs **Full name**, **Email**, **Start date**, **Team**, and **Location** headers. Use an Excel date or `YYYY-MM-DD`. The upload screen includes a blank CSV template and a file with 100 fictional joiners to try.
+1. Sign in as HR and open **Joining batches → Import Excel**. Choose an `.xlsx` file or UTF-8 CSV. The first visible Excel sheet needs **Full name**, **Email**, **Start date**, **Team**, and **Location** headers. Use an Excel date or `YYYY-MM-DD`. Download the blank CSV template from **Journey templates** or from the upload screen, which also includes a file with 100 fictional joiners to try.
 2. Review the valid rows and download the error report for duplicates or missing details. Confirm to create the valid joiner records. Re-uploads skip email addresses that were already imported. Importing records issued offers without sending email.
 3. Employees register using the full name and email from the imported roster. Access is granted or rejected immediately. HR can filter **Access results** by batch.
 4. Open the **Candidate directory** to filter by batch, team, location, start window, readiness, onboarding status, or replacement. Use **Team task queue** for work across joiners, with filters for role, due date, and task. HR can add location-specific tasks from the batch overview.

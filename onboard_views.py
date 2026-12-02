@@ -488,7 +488,9 @@ class Views:
         table = ('<div class="table-wrap"><table><thead><tr><th>Step</th><th>Track</th><th>Days from start</th><th>Assignee</th><th>Action</th></tr></thead>'
                  f'<tbody>{"".join(rows)}</tbody></table></div>')
         actions = '<div class="actions">' + chip(self.state['template_status']) + self.action('/publish-template', 'Publish template') + '</div>'
-        return heading('Journey templates', 'Edit the checklist for future joiners.', link('Add step', '/template-step', 'primary')) + panel('Standard onboarding', actions + table)
+        page_actions = ('<div class="row-actions">' + link('Download roster CSV template', '/batch-template')
+                        + link('Add step', '/template-step', 'primary') + '</div>')
+        return heading('Journey templates', 'Edit the checklist for future joiners.', page_actions) + panel('Standard onboarding', actions + table)
 
     def content(self):
         rows = [f'<div><strong>{e(item["title"])}</strong><small>{e(item["type"])}</small><p>{e(item["body"])}</p></div>'
