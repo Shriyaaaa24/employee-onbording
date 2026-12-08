@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from onboard_model import LINKED_TASKS, ROLES, corrections, date_label, due, progress
+from onboard_model import LINKED_TASKS, ROLES, corrections, date_label, due, progress, submission_checklist, unread_messages
 
 HISTORY_LIMIT = 12
 
@@ -23,7 +23,7 @@ class Topic:
 
 
 EMPLOYEE = (
-    Topic(('what should i do next', 'my next task', 'what do i still need to finish', 'my progress', 'my checklist', 'tasks due', 'what is pending'),
+    Topic(('what should i do next', 'my next task', 'what do i still need to finish', 'my progress', 'my checklist', 'tasks due', 'what is pending', 'how much have i completed'),
           'Your onboarding checklist shows which of your tasks are due and what to do next.', (('My onboarding', '/home'),), 'tasks'),
     Topic(('when do i start', 'start date', 'first day', 'joining date', 'office location', 'where should i go', 'readiness', 'laptop', 'badge'),
           'Getting ready shows your start date, joining location, and first-day checklist.', (('Getting ready', '/ready'),), 'first_day'),
@@ -31,8 +31,10 @@ EMPLOYEE = (
           'Open Needs resubmission on My onboarding. Select Resubmit document to see HR’s note and upload a replacement.', (('My onboarding', '/home'),), 'corrections'),
     Topic(('return signed offer', 'offer letter', 'download offer', 'sign my offer'),
           'Open Offer letter to download the sample offer and return the signed copy. If HR requests a correction, use Resubmit document on that page.', (('Offer letter', '/offer'),)),
-    Topic(('add my details', 'upload documents', 'personal details', 'employment education payroll', 'forms', 'save draft'),
-          'Open Forms & documents, choose a checklist item, and upload its file. Mark the work permit or visa not applicable if you do not need one. Once your checklist is ready, choose Submit documents.', (('Forms & documents', '/details'),)),
+    Topic(('add my details', 'upload documents', 'which documents do i need', 'missing documents', 'personal details', 'employment education payroll', 'forms'),
+          'Open Forms & documents, select an item, and upload its file. If the visa or work permit does not apply, use Not applicable. When the checklist is ready, choose Submit documents.', (('Forms & documents', '/details'),), 'documents'),
+    Topic(('inbox', 'unread messages', 'new messages', 'message from hr', 'did hr reply', 'check messages'),
+          'Open Inbox from My onboarding to read messages and reply to your onboarding team.', (('Open inbox', '/messages'),), 'inbox'),
     Topic(('who is my buddy', 'buddy', 'who to contact', 'ask hr', 'message', 'get help', 'raise a request'),
           'Use Messages & requests to contact your onboarding team or send a new request.', (('Messages & requests', '/messages'),), 'contacts'),
     Topic(('orientation', 'company onboarding', 'benefits', 'policies', 'timesheets', 'training'),
@@ -50,6 +52,8 @@ TEAM = (
           'Use Team task queue to filter by batch, team, task, and due date. Open a task to see it in the candidate’s record.', (('Overdue task queue', '/queue?due=overdue'),), 'queue'),
     Topic(('message everyone', 'send a private message', 'announce', 'messages', 'requests', 'contact employee', 'resolve request'),
           'In Messages & requests, use Send to to choose Everyone or an individual employee. Use Employee view to review and resolve requests for that audience.', (('Messages & requests', '/messages'),)),
+    Topic(('inbox', 'unread messages', 'new replies', 'employee replies', 'who replied', 'unread replies'),
+          'Open Inbox from the employer dashboard to see conversations with unread replies first. Opening a conversation marks its replies as read.', (('Open inbox', '/messages?view=inbox'),), 'inbox'),
     Topic(('joining batches', 'find a batch', 'filter by batch', 'batch progress'),
           'Joining batches shows the status breakdown and first-day readiness. Open a batch to see its candidate directory or team queue.', (('Joining batches', '/batches'),)),
 )
@@ -67,22 +71,39 @@ HR = (
 
 
 SUGGESTIONS = {
-    'joiner': ('What should I do next?', 'When do I start?', 'How do I replace a document?'),
-    'hr': ('How do I import an Excel roster?', 'Why was registration rejected?', 'Who is not ready for day one?'),
+    'joiner': ('What should I do next?', 'Which documents do I need?', 'Do I have any unread messages?'),
+    'hr': ('How do I import an Excel roster?', 'Who is not ready for day one?', 'Do I have any unread replies?'),
     'team': ('What tasks are overdue?', 'How do I message one employee?', 'How do I see batch progress?'),
 }
 
 
 def tokens(text):
-    return set(re.findall(r'[a-z0-9]+', text.casefold())) - {'a', 'an', 'i', 'the', 'to', 'for', 'is', 'do', 'my', 'how', 'in', 'can', 'where', 'on', 'of'}
+    filler = {'a', 'an', 'i', 'the', 'to', 'for', 'is', 'do', 'my', 'how', 'in', 'can', 'where', 'on', 'of', 'me', 'please', 'any'}
+    shorthand = {'msg': 'message', 'msgs': 'message', 'messages': 'message', 'docs': 'document', 'documents': 'document'}
+    return tuple(shorthand.get(word, word) for word in re.findall(r'[a-z0-9]+', text.casefold()) if word not in filler)
 
 
 def best_topic(question, topics):
-    words = tokens(question)
+    query = tokens(question)
+    words = set(query)
+    phrase = f' {" ".join(query)} '
+
     def score(topic):
-        return max((len(words & tokens(example)) / max(len(words | tokens(example)), 1) for example in topic.prompts), default=0)
-    topic = max(topics, key=score)
-    return topic if score(topic) >= 0.22 else None
+        scores = []
+        for example in topic.prompts:
+            match = tokens(example)
+            common = words.intersection(match)
+            if query == match:
+                scores.append((3, len(common), 1))
+            elif f' {" ".join(match)} ' in phrase:
+                scores.append((2 if len(common) > 1 else 1, len(common), 1))
+            elif len(common) >= 2 and len(common) / len(set(match)) >= 0.6:
+                scores.append((2, len(common), len(common) / len(words.union(match))))
+        return max(scores, default=(0, 0, 0))
+
+    ranked = [(score(topic), topic) for topic in topics]
+    confidence, topic = max(ranked, key=lambda entry: entry[0])
+    return topic if confidence[0] else None
 
 
 def history(state, session, create=False):
@@ -116,6 +137,13 @@ def personal_answer(state, person, topic):
         count = len(corrections(person))
         prefix = f'You have {count} document{"s" if count != 1 else ""} to resubmit. ' if count else 'You have no documents awaiting resubmission. '
         return prefix + topic.reply, topic.links
+    if topic.record == 'documents':
+        missing = [label for _, label, status in submission_checklist(person) if status == 'Missing']
+        needed = f'Still missing: {", ".join(missing)}.' if missing else 'No checklist uploads are missing.'
+        return f'{needed} {topic.reply}', topic.links
+    if topic.record == 'inbox':
+        count = len(unread_messages(person, 'employee'))
+        return f'You have {count} unread {"message" if count == 1 else "messages"}. {topic.reply}', topic.links
     buddy = person['company_buddy']
     return (f'Your company buddy is {buddy}. ' if buddy else 'Your company buddy is still to be assigned. ') + topic.reply, topic.links
 
@@ -125,6 +153,12 @@ def local_record_answer(state, session, topic):
     if role == 'joiner':
         return personal_answer(state, state['hires'][session['hire_id']], topic)
     people, today = state['hires'].values(), date.today()
+    if topic.record == 'inbox':
+        counts = [len(unread_messages(person, 'employer')) for person in people]
+        replies = sum(counts)
+        conversations = sum(bool(count) for count in counts)
+        return (f'{replies} unread employee {"reply" if replies == 1 else "replies"} across '
+                f'{conversations} {"conversation" if conversations == 1 else "conversations"}. {topic.reply}', topic.links)
     if topic.record == 'overview':
         records = [(person, progress(state, person)) for person in people]
         counts = Counter(info['status'] for _, info in records)

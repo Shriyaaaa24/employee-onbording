@@ -703,6 +703,8 @@ class Onboard:
             transcript = assistant_history(state, session, create=True)
             transcript.append(reply)
             del transcript[:-HISTORY_LIMIT]
+        if value(fields, 'return_to', 20) == 'dashboard':
+            return url(role_home(session['role']), chat='open') + '#dashboard-chat'
         return '/assistant#latest'
 
     def __call__(self, environ, respond):

@@ -20,7 +20,7 @@ The employer demo account can preview team roles such as IT or Project manager. 
 - **Notifications** links to resubmitted documents and overdue tasks. The dashboard counts candidates with active onboarding. A candidate’s own ring measures completed employee tasks. The record also has **First day** and **Activity** tabs.
 - In **Messages & requests**, employers can send a message to **Everyone** in the candidate directory or select one employee. The **Everyone** view also groups requests across employees. Each employee can only see their own inbox and requests.
 - **Inbox** on both dashboards counts new incoming messages. The employer inbox puts conversations with unread replies first. Opening a conversation clears its unread count for the recipient. Existing conversations remain available.
-- **AI assistant** is available in both workspaces. It can answer questions about an employee’s own tasks, first day, and document corrections or help employers find tools for imports, access results, and team tasks. The built-in guide runs locally without credentials.
+- Open **Ask AI** on either dashboard to chat in place, or use **AI assistant** in the sidebar to view the full conversation. Employees can ask about their own checklist, first day, documents, and unread messages. Employers can ask about roster imports, readiness, overdue tasks, and unread replies. The built-in guide runs locally without credentials.
 
 ## Optional AI model
 

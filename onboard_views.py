@@ -134,7 +134,7 @@ class Views:
             if self.session.get('kind') == 'employer' and self.role != 'admin':
                 choices = [(role, name) for role, name in ROLES.items() if role not in {'admin', 'joiner'}]
                 role_form = self.form('/role', select('Preview employer role', 'role', choices, self.role), 'Switch role', 'secondary')
-            assistant_shortcut = link('Ask AI', '/assistant') if self.path in {'/employer', '/home'} else ''
+            assistant_shortcut = self.dashboard_chat() if not error and self.path in {'/employer', '/home'} else ''
             inbox = self.dashboard_inbox() if not error and self.path in {'/employer', '/home'} else ''
             sidebar = (f'<a class="brand" href="{nav[0][0]}">{logo()}</a><div class="workspace"><div><strong>'
                        f'{"Platform workspace" if self.role == "admin" else "Cedar Works"}</strong><small>{e(identity)}</small></div></div>'
@@ -513,25 +513,38 @@ class Views:
         return (heading('Messages & requests', 'Message everyone or an individual employee, and review their requests.' if employer else 'Keep in touch with your onboarding team.', inbox)
                 + scope + f'<div class="columns"><div class="stack">{composer}{threads}</div>{requests}</div>')
 
+    def assistant_reply(self, turn, latest=False):
+        links = ''.join(link(label, path) for label, path in turn['links'])
+        return (f'<article class="assistant-turn" {"id=latest" if latest else ""}>'
+                f'<div class="assistant-question"><strong>You</strong><p>{e(turn["question"])}</p></div>'
+                f'<div class="assistant-reply"><div class="row-actions"><strong>Onboard</strong>{chip(turn["source"])}</div>'
+                f'<p>{e(turn["answer"])}</p>{f"<div class=row-actions>{links}</div>" if links else ""}</div></article>')
+
+    def assistant_compose(self, dashboard=False):
+        fields = '<label class="field">Your question<textarea name="question" rows="3" maxlength="600" required></textarea></label>'
+        return self.form('/assistant', (hidden('return_to', 'dashboard') if dashboard else '') + fields, 'Send question')
+
+    def dashboard_chat(self):
+        transcript = assistant_history(self.state, self.session)
+        latest = self.assistant_reply(transcript[-1]) if transcript else ''
+        expanded = ' open' if self.query.get('chat') == 'open' else ''
+        return (f'<details id="dashboard-chat" class="dashboard-chat"{expanded}>'
+                '<summary class="button secondary">Ask AI</summary><section class="panel dashboard-chat-panel" aria-label="Onboard chat">'
+                f'<div class="assistant-toolbar"><h2>Onboard chat</h2>{link("Open full chat", "/assistant")}</div>'
+                f'{latest}{self.assistant_compose(dashboard=True)}</section></details>')
+
     def assistant(self):
         transcript = assistant_history(self.state, self.session)
         description = ('Ask about your next task, start date, or how to replace a document.' if self.role == 'joiner'
                        else 'Ask about employee onboarding, joining batches, and team tasks.')
         suggestions = SUGGESTIONS.get(self.role, SUGGESTIONS['team'])
         prompts = '<div class="row-actions assistant-prompts">' + ''.join(self.action('/assistant', prompt, question=prompt) for prompt in suggestions) + '</div>'
-        turns = []
-        for index, turn in enumerate(transcript):
-            links = ''.join(link(label, path) for label, path in turn['links'])
-            turns.append(f'<article class="assistant-turn" {"id=latest" if index == len(transcript) - 1 else ""}>'
-                         f'<div class="assistant-question"><strong>You</strong><p>{e(turn["question"])}</p></div>'
-                         f'<div class="assistant-reply"><div class="row-actions"><strong>Onboard</strong>{chip(turn["source"])}</div>'
-                         f'<p>{e(turn["answer"])}</p>{f"<div class=row-actions>{links}</div>" if links else ""}</div></article>')
+        turns = ''.join(self.assistant_reply(turn, latest=index == len(transcript) - 1) for index, turn in enumerate(transcript))
         mode = 'AI model configured' if gateway_configured() else 'Onboard guide mode'
         mode_hint = ('General questions may go to the AI provider. Onboard answers from employee records stay local.' if gateway_configured()
                      else 'Ask about your onboarding or use a suggested question below.')
         reset = self.action('/assistant', 'Clear chat', action='clear') if transcript else ''
-        compose = self.form('/assistant', '<label class="field">Your question<textarea name="question" rows="3" maxlength="600" required></textarea></label>', 'Send question')
-        content = f'<div class="assistant-toolbar">{chip(mode)}{reset}</div><p class="muted">{mode_hint}</p>{prompts}{"".join(turns)}{compose}'
+        content = f'<div class="assistant-toolbar">{chip(mode)}{reset}</div><p class="muted">{mode_hint}</p>{prompts}{turns}{self.assistant_compose()}'
         return heading('AI assistant', description) + panel('Onboard chat', content, 'assistant-panel')
 
     def message_card(self, item, overview):
