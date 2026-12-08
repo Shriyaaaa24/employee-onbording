@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from onboard_assistant import SUGGESTIONS, gateway_configured, history as assistant_history
 from onboard_model import (
     FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, SUBMISSION_FILES,
-    access_for, corrections, date_label, progress, submission_checklist,
+    access_for, corrections, date_label, progress, submission_checklist, unread_messages,
 )
 
 EMPLOYEE_NAV = [('/home', 'My onboarding', '⌂'), ('/offer', 'Offer letter', '▱'), ('/details', 'Forms & documents', '▤'),
@@ -35,6 +35,10 @@ def link(label, path, style='secondary'):
 def chip(label):
     good = label in {'Approved', 'Access granted', 'Ready', 'Completed', 'Complete', 'Reviewed', 'Returned', 'Submitted', 'Uploaded', 'Not applicable', 'Active', 'Published', 'Resolved'}
     return f'<span class="chip {"good" if good else "waiting"}">{e(label)}</span>'
+
+
+def unread_label(count):
+    return f'{count} unread message{"s" if count != 1 else ""}'
 
 
 def field(label, name, value='', kind='text', attrs=''):
@@ -131,6 +135,7 @@ class Views:
                 choices = [(role, name) for role, name in ROLES.items() if role not in {'admin', 'joiner'}]
                 role_form = self.form('/role', select('Preview employer role', 'role', choices, self.role), 'Switch role', 'secondary')
             assistant_shortcut = link('Ask AI', '/assistant') if self.path in {'/employer', '/home'} else ''
+            inbox = self.dashboard_inbox() if not error and self.path in {'/employer', '/home'} else ''
             sidebar = (f'<a class="brand" href="{nav[0][0]}">{logo()}</a><div class="workspace"><div><strong>'
                        f'{"Platform workspace" if self.role == "admin" else "Cedar Works"}</strong><small>{e(identity)}</small></div></div>'
                        f'<nav aria-label="Main navigation">{nav_html}</nav><div class="sidebar-footer"><a class="nav-link" href="/help">Help &amp; support</a>'
@@ -138,7 +143,7 @@ class Views:
             layout = (f'<div class="layout"><aside class="sidebar" id="sidebar">{sidebar}</aside>'
                       f'<div class="workspace-content"><header class="topbar"><div class="topbar-start"><a href="#sidebar" class="mobile-menu">Menu</a>'
                       f'<span>{e(title)}</span></div><div class="account">{assistant_shortcut}{role_form}<span class="avatar" aria-hidden="true">'
-                      f'{e("".join(part[0] for part in identity.split()[:2]))}</span></div></header><main id="main">{feedback}{body}</main></div></div>')
+                      f'{e("".join(part[0] for part in identity.split()[:2]))}</span></div></header><main id="main">{feedback}{inbox}{body}</main></div></div>')
         return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
                 f'<title>{e(title)} · Onboard</title><link rel="stylesheet" href="/styles.css"></head><body>'
                 f'<a class="skip-link" href="#main">Skip to content</a>{layout}</body></html>')
@@ -448,9 +453,35 @@ class Views:
         milestones = facts([('Networking', date_label(person['start'], 42)), ('Informal check-in', date_label(person['start'], 77)), ('Final feedback', date_label(person['start'], 84))])
         return heading('Onboarding feedback', 'Share company and project feedback at week 12.') + f'<div class="columns">{panel("Feedback survey", survey)}{panel("Upcoming milestones", milestones)}</div>'
 
+    def dashboard_inbox(self):
+        if self.role == 'joiner':
+            count = len(unread_messages(self.person(), 'employee'))
+            target = '/messages'
+        else:
+            count = sum(len(unread_messages(person, 'employer')) for person in self.state['hires'].values())
+            target = url('/messages', view='inbox')
+        badge = chip(unread_label(count)) if count else f'<span class="muted">{unread_label(count)}</span>'
+        return (f'<section class="panel dashboard-inbox" aria-label="Inbox"><div class="row-actions"><h2>Inbox</h2>{badge}</div>'
+                f'{link("Open inbox", target, "primary" if count else "secondary")}</section>')
+
+    def employer_inbox(self, people):
+        conversations = [(person, len(unread_messages(person, 'employer'))) for person in people if person['messages']]
+        conversations.sort(key=lambda entry: not entry[1])
+        count = sum(unread for _, unread in conversations)
+        rows = []
+        for person, unread in conversations:
+            path = url('/messages', id=person['id'])
+            status = chip(unread_label(unread)) if unread else ''
+            rows.append(f'<div><a href="{e(path)}"><strong>{e(person["name"])}</strong></a><small>{e(person["email"])}</small></div>{status}')
+        content = lines(rows) if rows else empty('No employee conversations yet.')
+        return (heading('Inbox', unread_label(count), link('Messages & requests', '/messages'))
+                + panel('Employee conversations', content, 'inbox-conversations'))
+
     def messages(self):
         employer = self.role != 'joiner'
         people = sorted(self.state['hires'].values(), key=lambda person: (person['name'].casefold(), person['email'])) if employer else []
+        if employer and self.query.get('view') == 'inbox' and not self.query.get('id'):
+            return self.employer_inbox(people)
         employee_id = self.query.get('id', 'all')
         person = self.state['hires'].get(employee_id) if employer else self.person()
         everyone = person is None
@@ -478,7 +509,8 @@ class Views:
         requests = self.message_requests(people if everyone else [person], everyone)
         threads = panel('Messages to everyone' if everyone else f'Conversation with {person["name"]}' if employer else 'Conversation', chat)
         composer = panel('Send a message', compose)
-        return (heading('Messages & requests', 'Message everyone or an individual employee, and review their requests.' if employer else 'Keep in touch with your onboarding team.')
+        inbox = link('Inbox', url('/messages', view='inbox')) if employer else ''
+        return (heading('Messages & requests', 'Message everyone or an individual employee, and review their requests.' if employer else 'Keep in touch with your onboarding team.', inbox)
                 + scope + f'<div class="columns"><div class="stack">{composer}{threads}</div>{requests}</div>')
 
     def assistant(self):

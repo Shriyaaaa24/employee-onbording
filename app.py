@@ -21,7 +21,7 @@ from onboard_batch import HEADERS, MAX_WORKBOOK, IntakeError, csv_bytes, read_in
 from onboard_model import (
     DEMO_ACCOUNTS, FORM_FIELDS, LINKED_TASKS, MANAGED_TASKS, ROLES, SUBMISSION_FILES,
     activity, check_roster_access, clean_email, clean_name, corrections, database, due, initialize, key, new_hire,
-    password_hash, password_matches, set_task, submission_checklist, submission_task,
+    password_hash, password_matches, set_task, submission_checklist, submission_task, unread_messages,
 )
 from onboard_views import heading, panel, url
 
@@ -392,7 +392,7 @@ def document_flow(person, role, path, fields):
         if task_id == 'benefits':
             file['restore_task'] = any(task['id'] == task_id and task['done'] for task in person['tasks'])
         set_task(person, task_id, False)
-        person['messages'].append(dict(author='HR Onboarding', text=f'{file["name"]}: {note}'))
+        person['messages'].append(dict(author='HR Onboarding', text=f'{file["name"]}: {note}', unread_for='employee'))
         activity(person, 'Document correction requested', ROLES[role], f'{file["name"]}: {note}', file['id'])
         return location, 'Correction request sent.'
     if file['status'] != 'Needs resubmission':
@@ -490,13 +490,14 @@ def send_message(state, session, fields):
         people = state['hires'].values()
         if not people:
             raise AppError('Add joiners to the candidate directory before sending a message.')
-        message = dict(author=ROLES[role], text=text, broadcast=key(), recipient_count=len(people))
+        message = dict(author=ROLES[role], text=text, broadcast=key(), recipient_count=len(people), unread_for='employee')
         for person in people:
             person['messages'].append(dict(message))
         count = len(people)
         return '/messages', f'Message sent to {count} {"employee" if count == 1 else "employees"}.'
     person = find_person(state, session, recipient)
-    person['messages'].append(dict(author=person['name'] if role == 'joiner' else ROLES[role], text=text))
+    person['messages'].append(dict(author=person['name'] if role == 'joiner' else ROLES[role], text=text,
+                                   unread_for='employer' if role == 'joiner' else 'employee'))
     return ('/messages' if role == 'joiner' else url('/messages', id=person['id'])), 'Message sent.'
 
 
@@ -725,7 +726,10 @@ class Onboard:
                     raise AppError('Refresh the page and try again.', '403 Forbidden')
                 if path == '/assistant':
                     raise AppRedirect(self.assistant_turn(session, fields))
-            with database(self.path, write=method == 'POST') as state:
+            reading_thread = method == 'GET' and path == '/messages' and (
+                session.get('role') == 'joiner' or query.get('id') not in {None, '', 'all'}
+            )
+            with database(self.path, write=method == 'POST' or reading_thread) as state:
                 self.authorize(state, session, path, method)
                 if method == 'POST':
                     location, message = mutate(state, session, path, fields)
@@ -757,6 +761,13 @@ class Onboard:
                     view = BatchViews(state, session, path, query)
                     title, body = get_page(view)
                     content = view.page(title, body, path in PUBLIC, session.pop('flash', '')).encode()
+                    if reading_thread:
+                        employee = view.role == 'joiner'
+                        recipient = 'employee' if employee else 'employer'
+                        person = state['hires'].get(session.get('hire_id') if employee else query.get('id'))
+                        if person:
+                            for message in unread_messages(person, recipient):
+                                del message['unread_for']
             if method == 'POST':
                 status = '303 See Other'
                 headers.append(('Location', location))

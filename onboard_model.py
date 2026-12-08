@@ -147,6 +147,10 @@ def access_for(state, person):
     return next((request for request in state['access'].values() if request.get('hire_id') == person['id'] or request['email'] == person['email']), None)
 
 
+def unread_messages(person, recipient):
+    return [message for message in person['messages'] if message.get('unread_for') == recipient]
+
+
 def check_roster_access(state, request):
     person = next((candidate for candidate in state['hires'].values()
                    if candidate.get('batch') in state.get('batches', {})
